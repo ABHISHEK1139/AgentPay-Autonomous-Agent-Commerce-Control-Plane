@@ -1,8 +1,8 @@
 # AgentPay Product Specification & Architecture Overview (§1–§7)
 
-> **Document Status**: Production Product Blueprint  
+> **Document Status**: Product Overview (`AGENTS.md` §1–§7; see [`docs/engineering/current-state.md`](../engineering/current-state.md) for verified runtime state)  
 > **Governing Specifications**: `AGENTS.md` (§1 Product Definition, §2 Philosophy, §3 Users, §4 Boundaries, §5 UX, §6 ActionRequest, §7 Domain Model)  
-> **Last Updated**: Sprint 13 Hardening (2026-10-10)  
+> **Last Updated**: 2026-11-25 (Milestone M2d refresh)
 
 ---
 

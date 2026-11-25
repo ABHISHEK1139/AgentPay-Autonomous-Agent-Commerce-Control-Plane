@@ -1,9 +1,9 @@
 # AgentPay Incident Response Runbook (§21, §67, §176)
 
-> **Document Status**: Production Standard  
+> **Document Status**: Production Standard (`ADR-0011`, Updated Milestone M2d)  
 > **Target Audience**: Incident Commanders (IC), SecOps Engineers, Site Reliability Engineers (SRE), Platform On-Call  
-> **Governing Specifications**: `AGENTS.md` (§21, §64, §66, §67, §176, §177), ADR-0001, ADR-0002  
-> **Last Verified**: Sprint 12 Release Hardening (2026-10-07)  
+> **Governing Specifications**: `AGENTS.md` (§21, §64, §66, §67, §176, §177), `ADR-0001`, `ADR-0002`, `ADR-0011`  
+> **Last Verified**: 2026-11-25  
 
 ---
 
@@ -15,7 +15,7 @@ AgentPay is a high-assurance autonomous commerce control plane. Because autonomo
 
 | Role | Responsibility | Authority Limits |
 |---|---|---|
-| **Incident Commander (IC)** | Owns incident lifecycle, communications, and triage pace. Declares severity. | Authorized to order the process-global emergency pause (`POST /api/v1/emergency/pause`). The pause is an in-process flag — there is no multi-instance propagation. |
+| **Incident Commander (IC)** | Owns incident lifecycle, communications, and triage pace. Declares severity. | Authorized to order global or tenant-scoped emergency pause (`POST /api/v1/emergency/pause`) persisted to `emergency_pause_records` (`SqlAlchemyEmergencyPauseRepository`, `ADR-0011`) for multi-replica propagation. |
 | **Security Operations Lead (SecOps)** | Investigates adversarial exploits, prompt injections, privilege escalations, and tamper alarms. | Authorized to quarantine or revoke agents (`AgentStatus.QUARANTINED`, `REVOKED`) and isolate tenant partitions. |
 | **Engineering / SRE Lead** | Diagnoses system faults, database bottlenecks, saga compensation failures, and provider timeouts. | Authorized to deploy fixes, execute payment reconciliations (`PaymentReconciler`), and trigger recovery pipelines. |
 
@@ -27,9 +27,9 @@ AgentPay is a high-assurance autonomous commerce control plane. Because autonomo
 
 ---
 
-## 2. Emergency Kill Switch Operation (§21, §67)
+## 2. Emergency Kill Switch Operation (§21, §67, `F-22`, `ADR-0011`)
 
-The AgentPay emergency kill switch halts all mutating and financial operations process-wide, while preserving non-mutating read access and inspection. The pause is global: there is no per-tenant pause switch. Per-tenant containment means quarantining or suspending the affected agent (`AgentStatus.QUARANTINED`, `SUSPENDED`, `REVOKED`).
+The AgentPay emergency kill switch persists pause state to `emergency_pause_records` via `SqlAlchemyEmergencyPauseRepository` (with configurable TTL caching and mutation invalidation) so pauses and resumes propagate across all replicas. Operators can pause globally (`"ALL"`) or target a specific tenant scope (`"<tenant_id>"` / `"tenant:<tenant_id>"`). In production-like environments, if the shared store is unreachable, mutating endpoints fail closed with HTTP `503 DEPENDENCY_UNAVAILABLE`. Per-agent containment also supports `AgentStatus.QUARANTINED`, `SUSPENDED`, or `REVOKED`.
 
 ### 2.1 Kill Switch Control Plane Endpoints
 
@@ -115,7 +115,7 @@ curl -s -X POST "http://localhost:8000/api/v1/emergency/resume" \
 
 ### 2.3 Fail-Closed Interception Behavior
 
-When the kill switch is active (`_emergency_paused = True`), the API router intercepts all mutating transactional requests and returns HTTP 503 `EMERGENCY_PAUSE_ACTIVE` (§13 error envelope):
+When the shared emergency pause store reports active pause for `"ALL"` or the target `tenant_id`, the API router intercepts all mutating transactional requests and returns HTTP 503 `EMERGENCY_PAUSE_ACTIVE` (§13 error envelope):
 
 ```json
 {
@@ -128,20 +128,20 @@ When the kill switch is active (`_emergency_paused = True`), the API router inte
 ```
 
 #### Blocked Transactional Routes
-- Action Requests: `POST /api/v1/actions`, `POST /agent/actions`
-- ACP Checkout Protocol: `POST /api/v1/protocols/acp/checkout`
-- AP2 Mandate Protocol: `POST /api/v1/protocols/ap2/mandates`
-- UAP JSON-RPC Protocol: `POST /api/v1/protocols/uap/rpc`
-- x402 Micropayment Protocol: `POST /api/v1/protocols/x402/pay`
+- Action Requests & Approval Execution: `POST /api/v1/actions`, `POST /agent/actions`, `POST /api/v1/approvals/{approval_id}/execute`
+- Cart & Multi-Item Checkout: `POST /agent/carts`, `POST /agent/carts/{cart_id}/items`, `POST /agent/carts/{cart_id}/items/remove`, `POST /agent/checkout`, `POST /api/v1/agent/checkout`
+- ACP `2026-04-17` Checkout Sessions: `POST /api/v1/acp/checkout_sessions`, `POST /api/v1/acp/checkout_sessions/{session_id}`, `POST .../complete`, `POST .../cancel`, `POST .../expire` (and `/api/v1/protocols/acp/checkout_sessions*` aliases)
+- AP2 `v0.2` Mandates: `POST /api/v1/protocols/ap2/v0.2/checkouts/{session_id}/mandates`
+- Legacy Protocol Routes: `POST /api/v1/protocols/acp/checkout`, `POST /api/v1/protocols/acp/actions`, `POST /api/v1/protocols/ap2/mandates`, `POST /api/v1/protocols/ap2/payments`, `POST /api/v1/protocols/uap/rpc`, `POST /api/v1/protocols/uap/messages`, `POST /api/v1/protocols/x402/pay`, `POST /api/v1/protocols/x402/challenge`
 
 ### 2.4 Survival of Safe Read-Only Endpoints (§21)
 
 To allow continuous diagnostics, monitoring, and operator review while payments are blocked, the following routes remain fully accessible (HTTP 200):
-- **Health Check**: `GET /api/v1/health` (reports `"emergency_paused": true` alongside dependency status)
-- **OpenAPI Schema**: `GET /openapi.json`
-- **Product Discovery**: `GET /agent/catalog`, `GET /agent/products/{product_id}`
-- **Inventory Check**: `GET /agent/products/{variant_id}/inventory`
-- **Approval Review & Inspection**: Reviewed via the Web Control Center dashboard at `http://localhost:5173` / `apps/web/` (§66). Mutation routes (`POST /api/v1/approvals/{approval_id}/approve` and `POST /api/v1/approvals/{approval_id}/reject`) require explicit human operator invocation.
+- **Health & Readiness Checks**: `GET /api/v1/health` (reports `"emergency_paused": true` from shared store), `GET /api/v1/ready`, `GET /ready`
+- **OpenAPI & Discovery**: `GET /openapi.json`, `GET /.well-known/agent-commerce`, `GET /.well-known/agent-capability.json`, `GET /.well-known/agent-configuration`
+- **Diagnostics (Operator Bearer Auth)**: `GET /api/v1/system/config`, `GET /api/v1/metrics`, `GET /api/v1/security/sbom`, `GET /api/v1/emergency/status`
+- **Product Discovery & Cart Reads**: `GET /agent/catalog`, `GET /agent/products/{product_id}`, `GET /agent/products/{product_id}/inventory`, `GET /agent/products/{product_id}/evidence`, `GET /agent/carts/{cart_id}`
+- **Approval Review & Inspection**: `GET /api/v1/approvals`, `GET /api/v1/approvals/{approval_id}`, or via the Web Control Center dashboard at `http://localhost:5173` / `apps/web/` (§66). Mutation routes (`POST /api/v1/approvals/{approval_id}/approve`, `/grant`, `/reject`) require explicit human operator invocation; `/execute` fails closed with `503` while paused.
 
 ---
 

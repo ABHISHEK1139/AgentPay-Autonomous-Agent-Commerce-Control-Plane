@@ -323,3 +323,15 @@ class UnauthorizedOperatorError(AuthenticationError):
 
 class UnauthorizedToolAccessError(ToolRegistryError):
     code = "UNAUTHORIZED_TOOL_ACCESS"
+
+
+class DependencyUnavailableError(DomainError):
+    """Raised when an essential shared dependency (e.g. database or shared store) is unavailable."""
+
+    code = "DEPENDENCY_UNAVAILABLE"
+
+
+class CheckoutInProgressError(DomainError):
+    """Raised when a cart is already claimed or being checked out concurrently (§13, Req 13.3)."""
+
+    code = "CHECKOUT_IN_PROGRESS"

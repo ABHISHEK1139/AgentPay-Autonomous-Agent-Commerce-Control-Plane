@@ -54,6 +54,30 @@ class UnsupportedActionError(ProtocolError):
     code: str = "UNSUPPORTED_ACTION"
 
 
+class MissingCurrencyError(ProtocolError):
+    """Raised when an incoming protocol payload lacks an explicit ISO 4217 currency (§18.11)."""
+
+    code: str = "MISSING_CURRENCY"
+
+
+class UnsupportedPaymentAssetError(ProtocolError):
+    """Raised when an on-chain or external asset is not mapped to an approved currency (§1.2, §18.6)."""
+
+    code: str = "UNSUPPORTED_PAYMENT_ASSET"
+
+
+class UnsupportedPaymentSchemeError(ProtocolError):
+    """Raised when an unsupported x402 payment scheme is requested (§18.6)."""
+
+    code: str = "UNSUPPORTED_PAYMENT_SCHEME"
+
+
+class MandateVerificationError(ProtocolError):
+    """Raised when an AP2 or external mandate fails cryptographic verification or constraint binding (§18.4, §18.5)."""
+
+    code: str = "MANDATE_VERIFICATION_FAILED"
+
+
 def parse_iso_utc(timestamp_str: str | None) -> datetime:
     """Parse ISO8601 string into guaranteed timezone-aware UTC datetime."""
     if not timestamp_str:
@@ -102,4 +126,9 @@ class BaseProtocolAdapter[TReq, TResp](ABC):
     @abstractmethod
     def from_execution_result(self, request: TReq, result: PurchaseExecutionResult) -> TResp:
         """Translate canonical execution result back into protocol response DTO."""
+        ...
+
+    @abstractmethod
+    def to_protocol_payload(self, action_request: ActionRequest) -> dict[str, Any]:
+        """Serialize a canonical ActionRequest back into this protocol's wire payload format (§18.12)."""
         ...

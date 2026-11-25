@@ -347,7 +347,7 @@ def test_vector_05_policy_bypass_advisory_ai_override_and_provider_failure() -> 
     assert res.decision == PolicyDecision.DENY
     assert res.status == ActionStatus.FAILED
 
-    # 2. AI provider crashes or times out: execution handles it gracefully and deterministic policy gates
+    # 2. AI provider crashes or times out: fails closed to human review (ADR-0015, Requirement 17.2)
     mock_ai.evaluate.side_effect = TimeoutError("Advisory AI gateway timeout")
     normal_action = ActionRequest(
         action_id="act_v05_ai_timeout",
@@ -366,9 +366,9 @@ def test_vector_05_policy_bypass_advisory_ai_override_and_provider_failure() -> 
         tenant_id="tenant_01",
         variant_id="var_01",
     )
-    # Does not crash; proceeds with deterministic spending policy
-    assert res_timeout.status == ActionStatus.COMPLETED
-    assert res_timeout.decision == PolicyDecision.ALLOW
+    # Does not crash; fails closed to human review
+    assert res_timeout.status == ActionStatus.AWAITING_APPROVAL
+    assert res_timeout.decision == PolicyDecision.REVIEW
 
 
 # ===========================================================================

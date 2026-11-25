@@ -14,6 +14,7 @@ from __future__ import annotations
 import dataclasses
 import json
 import tempfile
+from typing import Any
 
 import pytest
 
@@ -23,6 +24,7 @@ from agentpay.adapters.model_gateway.model_gateway import ModelGateway
 from agentpay.adapters.model_gateway.openai_compatible_provider import OpenAiCompatibleModelProvider
 from agentpay.adapters.razorpay_payment_provider import InMemoryRazorpaySimulator
 from agentpay.adapters.stripe_payment_provider import InMemoryStripeSimulator
+from agentpay.api.app import ApiTestClient
 from agentpay.api.factory import create_app
 from agentpay.config.config import (
     AppConfig,
@@ -32,6 +34,7 @@ from agentpay.config.config import (
     LivePaymentDisabledError,
     PaymentProviderType,
 )
+from agentpay.config.secrets import FileMountSecretProvider
 
 
 def test_default_local_config() -> None:
@@ -130,13 +133,16 @@ def test_demo_seed_rejected_in_development_without_override() -> None:
 
 
 def test_valid_sandbox_config() -> None:
-    """Valid sandbox credentials construct AppConfig cleanly."""
+    """Valid sandbox credentials construct AppConfig cleanly (includes CV-7 x402 secret)."""
     env = {
         "AGENTPAY_ENVIRONMENT": "sandbox",
         "AGENTPAY_PAYMENT_PROVIDER": "razorpay_sandbox",
+        "DATABASE_URL": "sqlite:///:memory:",
         "RAZORPAY_KEY_ID": "rzp_test_real12345",
         "RAZORPAY_KEY_SECRET": "sec_real_secret_32bytes_value",
-        "AGENTPAY_WEBHOOK_SECRET": "whsec_sandbox_explicit_secret_32bytes",
+        "RAZORPAY_WEBHOOK_SECRET": "whsec_sandbox_rzp_secret_32bytes",
+        "STRIPE_WEBHOOK_SECRET": "whsec_sandbox_stripe_secret_32bytes",
+        "AGENTPAY_X402_SIGNING_SECRET": "x402_sandbox_signing_secret_32_bytes!",
         "AGENTPAY_SEED_DEMO_DATA": "false",
     }
     config = AppConfig.from_env(env)
@@ -287,12 +293,15 @@ def test_demo_seed_rejected_in_sandbox_without_override() -> None:
 
 
 def test_demo_seed_allowed_in_sandbox_with_override() -> None:
-    """Sandbox environment allows demo seeding if unsafe override is explicitly enabled."""
+    """Sandbox environment allows demo seeding if unsafe override is explicitly enabled (includes CV-7 x402 secret)."""
     env = {
         "AGENTPAY_ENVIRONMENT": "sandbox",
+        "DATABASE_URL": "sqlite:///:memory:",
         "AGENTPAY_SEED_DEMO_DATA": "true",
         "AGENTPAY_UNSAFE_ALLOW_DEMO_SEED": "true",
-        "AGENTPAY_WEBHOOK_SECRET": "whsec_sandbox_explicit_signing_secret",
+        "RAZORPAY_WEBHOOK_SECRET": "whsec_sandbox_rzp_secret_32bytes",
+        "STRIPE_WEBHOOK_SECRET": "whsec_sandbox_stripe_secret_32bytes",
+        "AGENTPAY_X402_SIGNING_SECRET": "x402_sandbox_signing_secret_32_bytes!",
     }
     config = AppConfig.from_env(env)
     assert config.environment == Environment.SANDBOX
@@ -398,7 +407,7 @@ def test_factory_backward_compatibility() -> None:
     )
     assert app.config is not None
     assert app.config.tenant_id == "tenant_01"
-    assert app.config.razorpay_webhook_secret == "whsec_custom_secret_32bytes_value"
+    assert app.config.generic_webhook_secret == "whsec_custom_secret_32bytes_value"
 
 
 def test_health_endpoint_surfaces_mode_names() -> None:
@@ -426,7 +435,8 @@ def test_system_config_safe_summary() -> None:
         decision_engine=DecisionEngineType.MOCK,
     )
     app = create_app(config=config)
-    status_code, body = app.handle_request("GET", "/api/v1/system/config", headers={})
+    client = ApiTestClient(app).as_admin()
+    status_code, body = client.request_with_headers("GET", "/api/v1/system/config")[:2]
     assert status_code == 200
     assert body["environment"] == "local"
     assert body["payment_provider"] == "mock"
@@ -451,9 +461,10 @@ def test_zero_secret_leakage_in_diagnostics() -> None:
         stripe_api_key=raw_secret_stripe,
     )
     app = create_app(config=config)
+    client = ApiTestClient(app).as_admin()
 
     _, health_body = app.handle_request("GET", "/api/v1/health", headers={})
-    _, config_body = app.handle_request("GET", "/api/v1/system/config", headers={})
+    _, config_body = client.request_with_headers("GET", "/api/v1/system/config")[:2]
 
     health_json = json.dumps(health_body)
     config_json = json.dumps(config_body)
@@ -475,12 +486,18 @@ def test_production_rejects_wildcard_cors() -> None:
 
 
 def test_production_accepts_explicit_cors() -> None:
-    """Production mode accepts explicit origins and marks is_production_like true."""
+    """Production mode accepts explicit origins and marks is_production_like true (includes CV-7 x402 secret)."""
     env = {
         "AGENTPAY_ENVIRONMENT": "production",
+        "AGENTPAY_PAYMENT_PROVIDER": "razorpay_sandbox",
+        "DATABASE_URL": "sqlite:///:memory:",
+        "RAZORPAY_KEY_ID": "rzp_test_real12345",
+        "RAZORPAY_KEY_SECRET": "sec_real_secret_32bytes_value",
         "AGENTPAY_SEED_DEMO_DATA": "false",
         "AGENTPAY_CORS_ALLOWED_ORIGINS": "https://control.agentpay.internal,https://app.agentpay.internal",
-        "AGENTPAY_WEBHOOK_SECRET": "whsec_prod_explicit_signing_secret",
+        "RAZORPAY_WEBHOOK_SECRET": "whsec_prod_rzp_signing_secret_32b",
+        "STRIPE_WEBHOOK_SECRET": "whsec_prod_stripe_signing_secret_32b",
+        "AGENTPAY_X402_SIGNING_SECRET": "x402_prod_signing_secret_32_bytes_val!",
     }
     cfg = AppConfig.from_env(env)
     assert cfg.environment == Environment.PRODUCTION
@@ -499,11 +516,15 @@ def test_production_fails_on_unmigrated_database() -> None:
     db_url = f"sqlite:///{db_path}"
     config = AppConfig(
         environment=Environment.PRODUCTION,
+        payment_provider=PaymentProviderType.RAZORPAY_SANDBOX,
+        razorpay_key_id="rzp_test_real12345",
+        razorpay_key_secret="sec_real_secret_32bytes_value",
         database_url=db_url,
         seed_demo_data=False,
         cors_allowed_origins=("https://control.agentpay.internal",),
-        razorpay_webhook_secret="whsec_prod_explicit_signing_secret",
-        stripe_webhook_secret="whsec_prod_explicit_signing_secret",
+        razorpay_webhook_secret="whsec_prod_rzp_signing_secret_32b",
+        stripe_webhook_secret="whsec_prod_stripe_signing_secret_32b",
+        x402_signing_secret="x402_prod_signing_secret_32_bytes_val!",
     )
     with pytest.raises(ConfigValidationError, match="Database schema is not ready"):
         create_app(config=config)
@@ -523,13 +544,19 @@ def test_production_succeeds_on_migrated_database() -> None:
 
     app_cfg = AppConfig(
         environment=Environment.PRODUCTION,
+        payment_provider=PaymentProviderType.RAZORPAY_SANDBOX,
+        razorpay_key_id="rzp_test_real12345",
+        razorpay_key_secret="sec_real_secret_32bytes_value",
         database_url=db_url,
         seed_demo_data=False,
         cors_allowed_origins=("https://control.agentpay.internal",),
-        razorpay_webhook_secret="whsec_prod_explicit_signing_secret",
-        stripe_webhook_secret="whsec_prod_explicit_signing_secret",
+        razorpay_webhook_secret="whsec_prod_rzp_signing_secret_32b",
+        stripe_webhook_secret="whsec_prod_stripe_signing_secret_32b",
+        x402_signing_secret="x402_prod_signing_secret_32_bytes_val!",
     )
-    app = create_app(config=app_cfg)
+    with tempfile.TemporaryDirectory() as secrets_dir:
+        provider = FileMountSecretProvider(secrets_dir)
+        app = create_app(config=app_cfg, secret_provider=provider)
     assert app is not None
 
 
@@ -540,17 +567,30 @@ def test_documented_sandbox_runbook_configuration() -> None:
     - AGENTPAY_ENVIRONMENT=sandbox
     - AGENTPAY_PAYMENT_PROVIDER=razorpay (alias normalized to razorpay_sandbox)
     - RAZORPAY_KEY_ID & RAZORPAY_KEY_SECRET with valid rzp_test_ prefixes
-    - AGENTPAY_WEBHOOK_SECRET correctly parsed as razorpay webhook secret
+    - RAZORPAY_WEBHOOK_SECRET correctly parsed as razorpay webhook secret
     - factory.create_app wires a RazorpaySandboxProvider instance
     """
     from agentpay.adapters.razorpay_sandbox_provider import RazorpaySandboxProvider
 
+    with tempfile.NamedTemporaryFile(suffix=".db", delete=False) as tmp_db:
+        db_path = tmp_db.name
+
+    db_url = f"sqlite:///{db_path}"
+    from alembic import command
+    from test_database_migrations import get_alembic_config
+
+    alembic_cfg = get_alembic_config(db_url)
+    command.upgrade(alembic_cfg, "head")
+
     env = {
         "AGENTPAY_ENVIRONMENT": "sandbox",
         "AGENTPAY_PAYMENT_PROVIDER": "razorpay",
+        "DATABASE_URL": db_url,
         "RAZORPAY_KEY_ID": "rzp_test_documented123",
         "RAZORPAY_KEY_SECRET": "sec_documented_secret_32bytes",
-        "AGENTPAY_WEBHOOK_SECRET": "whsec_runbook_documented_secret",
+        "RAZORPAY_WEBHOOK_SECRET": "whsec_runbook_documented_secret",
+        "STRIPE_WEBHOOK_SECRET": "whsec_runbook_stripe_secret_32b",
+        "AGENTPAY_X402_SIGNING_SECRET": "x402_sandbox_signing_secret_32_bytes!",
         "AGENTPAY_SEED_DEMO_DATA": "false",
     }
     cfg = AppConfig.from_env(env)
@@ -590,3 +630,90 @@ def test_generic_openai_compatible_provider_configuration() -> None:
     assert provider.model == "llamacpp:local"
     assert provider.provider_name == "ollama-local"
     assert provider.allow_private_network is True
+
+
+def test_stripe_provider_selection_normalization() -> None:
+    """AGENTPAY_PAYMENT_PROVIDER=stripe normalizes to stripe_test_mode (Req 24.1, 8.4)."""
+    cfg_stripe = AppConfig.from_env({"AGENTPAY_PAYMENT_PROVIDER": "stripe"})
+    assert cfg_stripe.payment_provider == PaymentProviderType.STRIPE_TEST_MODE
+
+    cfg_in_mem = AppConfig.from_env({"AGENTPAY_PAYMENT_PROVIDER": "in_memory_stripe"})
+    assert cfg_in_mem.payment_provider == PaymentProviderType.IN_MEMORY_STRIPE
+
+    cfg_explicit = AppConfig.from_env({"AGENTPAY_PAYMENT_PROVIDER": "stripe_test_mode"})
+    assert cfg_explicit.payment_provider == PaymentProviderType.STRIPE_TEST_MODE
+
+
+def test_stripe_cv3_validation_in_production_like_environment() -> None:
+    """CV-3: Stripe provider in production-like environment requires valid sk_test_ key (Req 8.3)."""
+    base_sandbox_kwargs: dict[str, Any] = {
+        "environment": Environment.SANDBOX,
+        "payment_provider": PaymentProviderType.STRIPE_TEST_MODE,
+        "database_url": "sqlite:///test.db",
+        "seed_demo_data": False,
+        "razorpay_webhook_secret": "whsec_sandbox_rzp_secret_32bytes",
+        "stripe_webhook_secret": "whsec_sandbox_stripe_secret_32bytes",
+        "x402_signing_secret": "x402_sandbox_signing_secret_32_bytes!",
+    }
+
+    # Missing key
+    with pytest.raises(ConfigValidationError, match="STRIPE_API_KEY is missing or a placeholder"):
+        AppConfig(
+            **base_sandbox_kwargs,
+            stripe_api_key="",
+        )
+
+    # Placeholder key
+    with pytest.raises(ConfigValidationError, match="STRIPE_API_KEY is missing or a placeholder"):
+        AppConfig(
+            **{**base_sandbox_kwargs, "environment": Environment.PRODUCTION},
+            stripe_api_key="sk_test_placeholder_key_for_testing",
+            cors_allowed_origins=("https://example.com",),
+        )
+
+    # Non-sk_test_ key
+    with pytest.raises(ConfigValidationError, match="must begin with 'sk_test_'"):
+        AppConfig(
+            **base_sandbox_kwargs,
+            stripe_api_key="pk_test_not_a_secret_key_123",
+        )
+
+    # Valid sk_test_ key succeeds
+    cfg = AppConfig(
+        **base_sandbox_kwargs,
+        stripe_api_key="sk_test_valid_key_1234567890abcdef",
+    )
+    assert cfg.stripe_api_key == "sk_test_valid_key_1234567890abcdef"
+
+
+def test_safe_summary_reports_provider_implementation() -> None:
+    """safe_summary reports resolved payment provider implementation name (Req 8.4)."""
+    cfg_mock = AppConfig(payment_provider=PaymentProviderType.MOCK)
+    assert cfg_mock.safe_summary()["payment_provider_implementation"] == "MockPaymentProvider"
+
+    cfg_stripe = AppConfig(payment_provider=PaymentProviderType.STRIPE_TEST_MODE)
+    assert cfg_stripe.safe_summary()["payment_provider_implementation"] == "StripeTestModeProvider"
+
+    cfg_in_mem = AppConfig(payment_provider=PaymentProviderType.IN_MEMORY_STRIPE)
+    assert cfg_in_mem.safe_summary()["payment_provider_implementation"] == "InMemoryStripeSimulator"
+
+    cfg_rzp_sand = AppConfig(
+        payment_provider=PaymentProviderType.RAZORPAY_SANDBOX,
+        razorpay_key_id="rzp_test_valid1234",
+        razorpay_key_secret="rzp_sec_valid_key_32bytes_value",
+    )
+    assert (
+        cfg_rzp_sand.safe_summary()["payment_provider_implementation"] == "RazorpaySandboxProvider"
+    )
+
+
+def test_factory_creates_stripe_test_mode_provider() -> None:
+    """create_app instantiates StripeTestModeProvider when configured (Req 24.1)."""
+    from agentpay.adapters.payments.stripe_test_mode_provider import StripeTestModeProvider
+
+    cfg = AppConfig(
+        payment_provider=PaymentProviderType.STRIPE_TEST_MODE,
+        stripe_api_key="sk_test_valid_key_1234567890abcdef",
+    )
+    app = create_app(config=cfg)
+    assert isinstance(app.orchestrator._payment_provider, StripeTestModeProvider)

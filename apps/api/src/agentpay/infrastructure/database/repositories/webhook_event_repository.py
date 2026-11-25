@@ -80,6 +80,8 @@ class SqlAlchemyProviderWebhookEventRepository(
                 existing.event_type = event.event_type
                 existing.payload_hash = event.payload_hash
                 existing.trace_id = event.trace_id
+                existing.delivery_id = event.delivery_id
+                existing.replay_identity_version = event.replay_identity_version
             session.commit()
 
     def claim_event(
@@ -91,6 +93,8 @@ class SqlAlchemyProviderWebhookEventRepository(
         *,
         event_type: str | None = None,
         trace_id: str | None = None,
+        delivery_id: str | None = None,
+        replay_identity_version: int = 1,
     ) -> tuple[ProviderWebhookEvent, bool]:
         """Atomically claim a webhook event using database uniqueness constraint.
 
@@ -114,6 +118,8 @@ class SqlAlchemyProviderWebhookEventRepository(
                 payload_hash=payload_hash,
                 event_type=event_type,
                 trace_id=trace_id,
+                delivery_id=delivery_id,
+                replay_identity_version=replay_identity_version,
             )
 
         with self._session() as session:

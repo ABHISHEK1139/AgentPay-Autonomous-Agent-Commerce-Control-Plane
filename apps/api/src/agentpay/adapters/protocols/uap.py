@@ -15,6 +15,8 @@ from typing import Any
 from agentpay.adapters.protocols.base import (
     BaseProtocolAdapter,
     MalformedPayloadError,
+    MissingCurrencyError,
+    ProtocolTranslationError,
     UnsupportedActionError,
     UnsupportedProtocolVersionError,
     parse_iso_utc,
@@ -26,9 +28,10 @@ from agentpay.domain.action_request import (
     Intent,
     ResourceRef,
 )
+from agentpay.domain.currencies import CurrencyRegistry
 from agentpay.domain.money import Money
 
-SUPPORTED_UAP_VERSIONS = frozenset({"1.0", "uap/1.0", "2.0"})
+SUPPORTED_UAP_VERSIONS = frozenset({"1.0", "uap/1.0", "2.0", "agentpay-internal"})
 
 
 @dataclass(frozen=True, slots=True)
@@ -190,7 +193,7 @@ class UapAdapter(BaseProtocolAdapter[UapMessage, UapResponse]):
                     raise MalformedPayloadError("Amount must be greater than zero")
 
         for budget_key in ("budget_cap_minor", "budget_max_minor"):
-            if budget_key in parameters:
+            if budget_key in parameters and parameters[budget_key] is not None:
                 raw_budget = parameters[budget_key]
                 if isinstance(raw_budget, bool) or not isinstance(raw_budget, int):
                     raise MalformedPayloadError(
@@ -272,10 +275,14 @@ class UapAdapter(BaseProtocolAdapter[UapMessage, UapResponse]):
             raise MalformedPayloadError("Amount must be greater than zero")
         price_minor = raw_price
 
-        raw_curr = p.get("currency", "INR")
-        if not isinstance(raw_curr, str) or not raw_curr.strip():
-            raise MalformedPayloadError("currency cannot be empty")
+        raw_curr = p.get("currency")
+        if raw_curr is None or not isinstance(raw_curr, str) or not raw_curr.strip():
+            raise MissingCurrencyError("Missing required 'currency' in UAP parameters (§18.11)")
         currency = raw_curr.strip().upper()
+        try:
+            CurrencyRegistry.get(currency)
+        except Exception as err:
+            raise MalformedPayloadError(f"Invalid currency '{currency}': {err}") from err
         amount = Money(minor_units=price_minor, currency=currency)
 
         budget_val = p.get("budget_cap_minor", p.get("budget_max_minor"))
@@ -359,6 +366,54 @@ class UapAdapter(BaseProtocolAdapter[UapMessage, UapResponse]):
             error=err_obj,
             trace_id=request.trace_id,
         )
+
+    def to_protocol_payload(self, action_request: ActionRequest) -> dict[str, Any]:
+        """Serialize a canonical ActionRequest back into UAP wire payload format (§18.12)."""
+        if not action_request.amount or not action_request.amount.currency:
+            raise ProtocolTranslationError("ActionRequest has no currency for UAP payload")
+
+        resource_id = action_request.resource.id
+        purpose = action_request.intent.purpose
+        budget_cap = (
+            action_request.intent.budget_max.minor_units
+            if action_request.intent.budget_max is not None
+            else None
+        )
+        mode = (
+            "AUTONOMOUS"
+            if action_request.authorization_mode == AuthorizationMode.AUTONOMOUS
+            else "SUPERVISED"
+        )
+
+        parameters: dict[str, Any] = {
+            "product_id": resource_id,
+            "variant_id": resource_id,
+            "quantity": 1,
+            "price_minor": action_request.amount.minor_units,
+            "currency": action_request.amount.currency,
+            "purpose": purpose,
+        }
+        if budget_cap is not None:
+            parameters["budget_cap_minor"] = budget_cap
+
+        return {
+            "uap_version": "2.0",
+            "message_id": action_request.action_id,
+            "header": {
+                "sender": f"agent:{action_request.agent_id}",
+                "recipient": "urn:agentpay:service:control_plane",
+                "tenant": action_request.tenant_id,
+                "principal": action_request.principal_id,
+            },
+            "payload": {
+                "capability": f"{action_request.domain}.{action_request.action}",
+                "parameters": parameters,
+                "constraints": {
+                    "execution_mode": mode,
+                },
+            },
+            "timestamp": action_request.requested_at.isoformat(),
+        }
 
 
 UAPAdapter = UapAdapter

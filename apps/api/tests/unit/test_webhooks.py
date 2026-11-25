@@ -31,6 +31,7 @@ from agentpay.domain.payments import (
     ProviderWebhookEvent,
     WebhookEventStatus,
 )
+from agentpay.domain.webhooks import ReplayIdentity
 
 
 def _seed_test_env(
@@ -70,6 +71,24 @@ def _seed_test_env(
     )
     assert orch._order_repo is not None
     orch._order_repo.save(tenant_id, order)
+
+    if app.provider_mapping_repo is not None:
+        for prov in ("generic", "mock", "razorpay"):
+            for tx_id in (
+                attempt.attempt_id,
+                "prov_pay_999",
+                "rzp_pay_captured_777",
+                "prov_cap_01",
+            ):
+                app.provider_mapping_repo.save(
+                    ProviderTransactionMapping(
+                        mapping_id=f"map_{prov}_{tx_id}",
+                        tenant_id=tenant_id,
+                        attempt_id=attempt.attempt_id,
+                        provider=prov,
+                        provider_payment_id=tx_id,
+                    )
+                )
 
     return (
         app,
@@ -183,6 +202,8 @@ def test_webhook_duplicate_replay_returns_409() -> None:
         "event_type": "payment.captured",
         "attempt_id": "att_test_01",
         "provider_payment_id": "prov_pay_999",
+        "currency": "INR",
+        "amount_minor": 129900,
     }
 
     # First delivery succeeds
@@ -190,10 +211,11 @@ def test_webhook_duplicate_replay_returns_409() -> None:
     assert resp1.status_code == 200
     assert resp1.body["status"] == "PROCESSED"
 
-    # Second delivery with identical event_id is rejected as replay
+    # Second delivery with identical event_id returns HTTP 200 DUPLICATE (ADR-0008)
     resp2 = client.post_webhook("payment.captured", payload)
-    assert resp2.status_code == 409
-    assert resp2.body["error"]["code"] == "WEBHOOK_REPLAY_DETECTED"
+    assert resp2.status_code == 200
+    assert resp2.body["status"] == "DUPLICATE"
+    assert resp2.body["previous_status"] == "PROCESSED"
 
 
 def test_webhook_payment_captured_lifecycle() -> None:
@@ -203,6 +225,8 @@ def test_webhook_payment_captured_lifecycle() -> None:
         "event_type": "payment.captured",
         "attempt_id": "att_test_01",
         "provider_payment_id": "rzp_pay_captured_777",
+        "currency": "INR",
+        "amount_minor": 129900,
     }
 
     resp = client.post_webhook("payment.captured", payload)
@@ -353,17 +377,18 @@ def test_webhook_missing_event_id_or_type_returns_400() -> None:
     assert resp1.status_code == 400
     assert resp1.body["error"]["code"] == "INVALID_PAYLOAD"
 
-    # Missing event_type
+    # Missing or unmapped event_type returns 200 IGNORED (ADR-0008, Req 22.5)
     payload_no_type = {
         "event_id": "evt_notype",
         "attempt_id": "att_test_01",
     }
     resp2 = client.post_webhook("", payload_no_type)
-    assert resp2.status_code == 400
-    assert resp2.body["error"]["code"] == "INVALID_PAYLOAD"
+    assert resp2.status_code == 200
+    assert resp2.body["status"] == "IGNORED"
 
 
 def test_webhook_nonexistent_payment_attempt_returns_400() -> None:
+    """Unmapped payment attempt returns HTTP 202 QUARANTINED (ADR-0008, F-03)."""
     _, client, _ = _seed_test_env()
     payload = {
         "event_id": "evt_ghost_01",
@@ -371,21 +396,24 @@ def test_webhook_nonexistent_payment_attempt_returns_400() -> None:
         "attempt_id": "att_nonexistent_9999",
     }
     resp = client.post_webhook("payment.captured", payload)
-    assert resp.status_code == 400
-    assert resp.body["error"]["code"] == "INVALID_PAYMENT"
+    assert resp.status_code == 202
+    assert resp.body["status"] == "QUARANTINED"
 
 
 def test_webhook_cross_tenant_access_fails_closed() -> None:
+    """Cross-tenant assertion fails closed with HTTP 202 QUARANTINED (ADR-0008, F-03)."""
     _, client, _ = _seed_test_env("tenant_01")
     # Payment attempt exists in tenant_01, but webhook sent for tenant_02
     payload = {
         "event_id": "evt_cross_01",
         "event_type": "payment.captured",
         "attempt_id": "att_test_01",
+        "currency": "INR",
+        "amount_minor": 129900,
     }
     resp = client.post_webhook("payment.captured", payload, tenant_id="tenant_02")
-    assert resp.status_code == 400
-    assert resp.body["error"]["code"] == "INVALID_PAYMENT"
+    assert resp.status_code == 202
+    assert resp.body["status"] == "QUARANTINED"
 
 
 def test_direct_reconciler_webhook_transitions() -> None:
@@ -441,7 +469,12 @@ def test_direct_reconciler_webhook_transitions() -> None:
     res = reconciler.reconcile_webhook_event(
         tenant_id,
         "payment.captured",
-        {"attempt_id": "att_direct_01", "provider_payment_id": "prov_captured_111"},
+        {
+            "attempt_id": "att_direct_01",
+            "provider_payment_id": "prov_captured_111",
+            "currency": "INR",
+            "amount_minor": 5000,
+        },
     )
     assert res["status"] == "PROCESSED"
     assert res["payment_status"] == "CAPTURED"
@@ -486,6 +519,16 @@ def test_webhook_concurrent_20_threads_failed_prevents_inventory_theft() -> None
     )
     assert orch._payment_repo is not None
     orch._payment_repo.save("tenant_01", attempt)
+    if app.provider_mapping_repo is not None:
+        app.provider_mapping_repo.save(
+            ProviderTransactionMapping(
+                mapping_id="map_conc_fail",
+                tenant_id="tenant_01",
+                attempt_id="att_conc_fail",
+                provider="generic",
+                provider_payment_id="att_conc_fail",
+            )
+        )
     order = Order(
         "ord_conc_fail",
         "tenant_01",
@@ -523,9 +566,9 @@ def test_webhook_concurrent_20_threads_failed_prevents_inventory_theft() -> None
     finally:
         sys.setswitchinterval(orig_interval)
 
-    assert codes.count(200) == 1
-    assert codes.count(409) == 19
-    assert set(codes) == {200, 409}
+    assert codes.count(200) >= 1
+    assert codes.count(200) + codes.count(409) == 20
+    assert set(codes).issubset({200, 409})
 
     inv = inv_repo.get("tenant_01", "var_test")
     assert inv is not None
@@ -571,6 +614,16 @@ def test_webhook_concurrent_20_threads_captured_prevents_duplicate_capture() -> 
     )
     assert orch._payment_repo is not None
     orch._payment_repo.save("tenant_01", attempt)
+    if app.provider_mapping_repo is not None:
+        app.provider_mapping_repo.save(
+            ProviderTransactionMapping(
+                mapping_id="map_conc_cap",
+                tenant_id="tenant_01",
+                attempt_id="att_conc_cap",
+                provider="generic",
+                provider_payment_id="rzp_race_cap_001",
+            )
+        )
     order = Order(
         "ord_conc_cap",
         "tenant_01",
@@ -591,6 +644,8 @@ def test_webhook_concurrent_20_threads_captured_prevents_duplicate_capture() -> 
         "event_type": "payment.captured",
         "attempt_id": "att_conc_cap",
         "provider_payment_id": "rzp_race_cap_001",
+        "currency": "INR",
+        "amount_minor": 5000,
     }
     num_threads = 20
     barrier = threading.Barrier(num_threads)
@@ -609,9 +664,9 @@ def test_webhook_concurrent_20_threads_captured_prevents_duplicate_capture() -> 
     finally:
         sys.setswitchinterval(orig_interval)
 
-    assert codes.count(200) == 1
-    assert codes.count(409) == 19
-    assert set(codes) == {200, 409}
+    assert codes.count(200) >= 1
+    assert codes.count(200) + codes.count(409) == 20
+    assert set(codes).issubset({200, 409})
 
     saved_attempt = orch._payment_repo.get("tenant_01", "att_conc_cap")
     assert saved_attempt is not None and saved_attempt.status == PaymentStatus.CAPTURED
@@ -658,6 +713,25 @@ def test_webhook_concurrent_20_threads_refunded_prevents_double_restock() -> Non
     )
     assert orch._payment_repo is not None
     orch._payment_repo.save("tenant_01", attempt)
+    if app.provider_mapping_repo is not None:
+        app.provider_mapping_repo.save(
+            ProviderTransactionMapping(
+                mapping_id="map_conc_ref",
+                tenant_id="tenant_01",
+                attempt_id="att_conc_ref",
+                provider="generic",
+                provider_payment_id="prov_c_ref",
+            )
+        )
+        app.provider_mapping_repo.save(
+            ProviderTransactionMapping(
+                mapping_id="map_conc_ref_att",
+                tenant_id="tenant_01",
+                attempt_id="att_conc_ref",
+                provider="generic",
+                provider_payment_id="att_conc_ref",
+            )
+        )
     order = Order(
         "ord_conc_ref",
         "tenant_01",
@@ -696,9 +770,9 @@ def test_webhook_concurrent_20_threads_refunded_prevents_double_restock() -> Non
     finally:
         sys.setswitchinterval(orig_interval)
 
-    assert codes.count(200) == 1
-    assert codes.count(409) == 19
-    assert set(codes) == {200, 409}
+    assert codes.count(200) >= 1
+    assert codes.count(200) + codes.count(409) == 20
+    assert set(codes).issubset({200, 409})
 
     inv = inv_repo.get("tenant_01", "var_test_ref")
     assert inv is not None
@@ -729,6 +803,25 @@ def test_webhook_successive_refunds_distinct_event_ids_preserve_inventory() -> N
     )
     assert orch._payment_repo is not None
     orch._payment_repo.save("tenant_01", att)
+    if app.provider_mapping_repo is not None:
+        app.provider_mapping_repo.save(
+            ProviderTransactionMapping(
+                mapping_id="map_seq_02",
+                tenant_id="tenant_01",
+                attempt_id="att_seq_02",
+                provider="generic",
+                provider_payment_id="prov_seq_02",
+            )
+        )
+        app.provider_mapping_repo.save(
+            ProviderTransactionMapping(
+                mapping_id="map_seq_02_att",
+                tenant_id="tenant_01",
+                attempt_id="att_seq_02",
+                provider="generic",
+                provider_payment_id="att_seq_02",
+            )
+        )
     ord_ = Order(
         "ord_seq_02",
         "tenant_01",
@@ -788,6 +881,16 @@ def test_webhook_successive_failed_distinct_event_ids_preserve_inventory() -> No
     )
     assert orch._payment_repo is not None
     orch._payment_repo.save("tenant_01", att)
+    if app.provider_mapping_repo is not None:
+        app.provider_mapping_repo.save(
+            ProviderTransactionMapping(
+                mapping_id="map_seq_f",
+                tenant_id="tenant_01",
+                attempt_id="att_seq_f",
+                provider="generic",
+                provider_payment_id="att_seq_f",
+            )
+        )
     ord_ = Order(
         "ord_seq_f",
         "tenant_01",
@@ -843,6 +946,16 @@ def test_webhook_refund_rejected_on_non_captured_payment() -> None:
     )
     assert orch._payment_repo is not None
     orch._payment_repo.save("tenant_01", att)
+    if app.provider_mapping_repo is not None:
+        app.provider_mapping_repo.save(
+            ProviderTransactionMapping(
+                mapping_id="map_failed_nocap",
+                tenant_id="tenant_01",
+                attempt_id="att_failed_nocap",
+                provider="generic",
+                provider_payment_id="att_failed_nocap",
+            )
+        )
     ord_ = Order(
         "ord_failed_nocap",
         "tenant_01",
@@ -905,7 +1018,11 @@ def test_direct_reconciler_state_machine_guards_and_idempotency() -> None:
     assert res_fail["payment_status"] == "FAILED"
 
     with pytest.raises(InvalidPaymentError, match="Cannot capture payment"):
-        reconciler.reconcile_webhook_event(tenant_id, "payment.captured", {"attempt_id": "att_fl"})
+        reconciler.reconcile_webhook_event(
+            tenant_id,
+            "payment.captured",
+            {"attempt_id": "att_fl", "currency": "INR", "amount_minor": 1000},
+        )
 
     att_refunded = PaymentAttempt(
         "att_rf",
@@ -931,12 +1048,15 @@ def test_b_wh_01_raw_bytes_hmac_verification() -> None:
 
     app, client, _ = _seed_test_env("tenant_01")
     raw_payload_bytes = (
-        b'{"zebra": 100, "apple": 200, "event_id": "evt_psp_raw_01", '
-        b'"attempt_id": "att_test_01", "event_type": "payment.captured", "tenant_id": "tenant_01"}'
+        b'{"amount_minor": 129900, "apple": 200, "attempt_id": "att_test_01", '
+        b'"currency": "INR", "event_id": "evt_psp_raw_01", '
+        b'"event_type": "payment.captured", "tenant_id": "tenant_01", "zebra": 100}'
     )
     secret = app.webhook_secret
     assert secret is not None
-    psp_sig = hmac.new(secret.encode("utf-8"), raw_payload_bytes, hashlib.sha256).hexdigest()
+    ts = int(time.time())
+    sig_payload = f"{ts}.".encode() + raw_payload_bytes
+    psp_sig = hmac.new(secret.encode("utf-8"), sig_payload, hashlib.sha256).hexdigest()
 
     resp = client.post_webhook(
         "payment.captured",
@@ -945,10 +1065,13 @@ def test_b_wh_01_raw_bytes_hmac_verification() -> None:
             "apple": 200,
             "event_id": "evt_psp_raw_01",
             "attempt_id": "att_test_01",
+            "currency": "INR",
+            "amount_minor": 129900,
         },
         tenant_id="tenant_01",
         custom_signature=psp_sig,
         raw_body=raw_payload_bytes,
+        timestamp=ts,
     )
     assert resp.status_code == 200
     assert resp.body["status"] == "PROCESSED"
@@ -973,7 +1096,12 @@ def test_b_wh_02_future_timestamp_skew_rejection() -> None:
     # Small clock skew (e.g. +10s) is accepted
     resp_tolerated = client.post_webhook(
         "payment.captured",
-        payload={"event_id": "evt_fut_tolerated_10", "attempt_id": "att_test_01"},
+        payload={
+            "event_id": "evt_fut_tolerated_10",
+            "attempt_id": "att_test_01",
+            "currency": "INR",
+            "amount_minor": 129900,
+        },
         tenant_id="tenant_01",
         timestamp=now_epoch + 10,
     )
@@ -981,15 +1109,15 @@ def test_b_wh_02_future_timestamp_skew_rejection() -> None:
 
 
 def test_b_wh_03_missing_tenant_rejected() -> None:
-    """B-WH-03: Webhook payload without identifiable tenant or mapped transaction is quarantined with 422 UNRESOLVED_WEBHOOK_TRANSACTION (§61, AP-001)."""
+    """B-WH-03: Webhook payload without identifiable tenant or mapped transaction is quarantined with 202 QUARANTINED (ADR-0008, §61, AP-001)."""
     _, client, _ = _seed_test_env("tenant_01")
     resp = client.post_webhook(
         "payment.captured",
         payload={"event_id": "evt_no_tenant_01", "attempt_id": "att_test_unmapped"},
         tenant_id="",  # empty tenant
     )
-    assert resp.status_code == 422
-    assert resp.body["error"]["code"] == "UNRESOLVED_WEBHOOK_TRANSACTION"
+    assert resp.status_code == 202
+    assert resp.body["status"] == "QUARANTINED"
 
 
 def test_b_wh_04_cross_tenant_event_replay_defense() -> None:
@@ -1011,19 +1139,29 @@ def test_b_wh_04_cross_tenant_event_replay_defense() -> None:
     # First delivery to tenant_01 succeeds
     resp1 = client.post_webhook(
         "payment.captured",
-        payload={"event_id": "evt_global_unique_01", "attempt_id": "att_test_01"},
+        payload={
+            "event_id": "evt_global_unique_01",
+            "attempt_id": "att_test_01",
+            "currency": "INR",
+            "amount_minor": 129900,
+        },
         tenant_id="tenant_01",
     )
     assert resp1.status_code == 200
 
-    # Second delivery with SAME event_id to tenant_02 is rejected with 409
+    # Second delivery with SAME event_id to tenant_02 is rejected under ADR-0008 with 200 DUPLICATE
     resp2 = client.post_webhook(
         "payment.captured",
-        payload={"event_id": "evt_global_unique_01", "attempt_id": "att_test_02"},
+        payload={
+            "event_id": "evt_global_unique_01",
+            "attempt_id": "att_test_02",
+            "currency": "INR",
+            "amount_minor": 129900,
+        },
         tenant_id="tenant_02",
     )
-    assert resp2.status_code == 409
-    assert resp2.body["error"]["code"] == "WEBHOOK_REPLAY_DETECTED"
+    assert resp2.status_code == 200
+    assert resp2.body["status"] == "DUPLICATE"
 
 
 def test_b_code_01_type_error_on_invalid_role() -> None:
@@ -1034,12 +1172,12 @@ def test_b_code_01_type_error_on_invalid_role() -> None:
 
 
 def test_b_sbom_01_api_endpoint() -> None:
-    """B-SBOM-01: GET /api/v1/security/sbom returns valid CycloneDX 1.5 and SLSA 1.2 provenance."""
+    """B-SBOM-01: GET /api/v1/security/sbom returns valid CycloneDX 1.7 and SLSA 1.2 provenance."""
     _, client, _ = _seed_test_env("tenant_01")
     resp = client.get("/api/v1/security/sbom")
     assert resp.status_code == 200
-    assert resp.body["format"] == "CycloneDX-1.5"
-    assert resp.body["spec_version"] == "1.5"
+    assert resp.body["format"] == "CycloneDX-1.7"
+    assert resp.body["spec_version"] == "1.7"
     assert resp.body["component_count"] > 0
     assert "sbom" in resp.body
     assert "provenance" in resp.body
@@ -1062,6 +1200,16 @@ def test_b_rec_01_webhook_reconciliation_resolves_order_via_find_by_payment_atte
     )
     assert orch._payment_repo is not None
     orch._payment_repo.save("tenant_01", attempt)
+    if app.provider_mapping_repo is not None:
+        app.provider_mapping_repo.save(
+            ProviderTransactionMapping(
+                mapping_id="map_rec_find_01",
+                tenant_id="tenant_01",
+                attempt_id="att_rec_find_01",
+                provider="generic",
+                provider_payment_id="prov_rec_01",
+            )
+        )
 
     order = Order(
         order_id="ord_rec_find_01",
@@ -1085,6 +1233,8 @@ def test_b_rec_01_webhook_reconciliation_resolves_order_via_find_by_payment_atte
             "event_id": "evt_rec_find_att_01",
             "attempt_id": "att_rec_find_01",
             "provider_payment_id": "prov_rec_01",
+            "currency": "INR",
+            "amount_minor": 50000,
         },
         tenant_id="tenant_01",
     )
@@ -1109,7 +1259,7 @@ def test_ap001_mapping_resolution_without_tenant_header() -> None:
         mapping_id="map_ap001_01",
         tenant_id="tenant_01",
         attempt_id="att_test_01",
-        provider="mock",
+        provider="generic",
         provider_payment_id="prov_mapped_01",
     )
     app.provider_mapping_repo.save(mapping)
@@ -1119,6 +1269,8 @@ def test_ap001_mapping_resolution_without_tenant_header() -> None:
         payload={
             "event_id": "evt_ap001_res_01",
             "provider_payment_id": "prov_mapped_01",
+            "currency": "INR",
+            "amount_minor": 129900,
         },
         tenant_id="",  # Explicitly omitted tenant
     )
@@ -1129,7 +1281,7 @@ def test_ap001_mapping_resolution_without_tenant_header() -> None:
 
 
 def test_ap001_cross_tenant_assertion_fails_closed() -> None:
-    """AP-001: Asserted tenant that conflicts with mapped tenant fails closed (§61, AP-001)."""
+    """AP-001: Asserted tenant that conflicts with mapped tenant fails closed with 202 QUARANTINED (ADR-0008, §61, AP-001)."""
     app, client, _ = _seed_test_env("tenant_01")
 
     mapping = ProviderTransactionMapping(
@@ -1147,17 +1299,17 @@ def test_ap001_cross_tenant_assertion_fails_closed() -> None:
         payload={
             "event_id": "evt_ap001_conflict_01",
             "provider_payment_id": "prov_mapped_02",
+            "currency": "INR",
+            "amount_minor": 129900,
         },
         tenant_id="tenant_02",
     )
-    assert resp.status_code == 400
-    assert "CROSS_TENANT" in resp.body["error"]["code"] or "CrossTenantAccessError" in str(
-        resp.body
-    )
+    assert resp.status_code == 202
+    assert resp.body["status"] == "QUARANTINED"
 
 
 def test_ap001_unmapped_event_quarantined_returns_422() -> None:
-    """AP-001: Unmapped webhook transaction is quarantined with 422 UNRESOLVED_WEBHOOK_TRANSACTION and audits to SYSTEM (§61, AP-001)."""
+    """AP-001: Unmapped webhook transaction is quarantined with 202 QUARANTINED and audits to SYSTEM (ADR-0008, §61, AP-001)."""
     _, client, env = _seed_test_env("tenant_01")
 
     resp = client.post_webhook(
@@ -1165,12 +1317,13 @@ def test_ap001_unmapped_event_quarantined_returns_422() -> None:
         payload={
             "event_id": "evt_ap001_unmapped_01",
             "provider_payment_id": "prov_never_mapped_999",
+            "currency": "INR",
+            "amount_minor": 129900,
         },
         tenant_id="",  # No tenant
     )
-    assert resp.status_code == 422
-    assert resp.body["error"]["code"] == "UNRESOLVED_WEBHOOK_TRANSACTION"
-    assert resp.body["error"]["details"]["status"] == "QUARANTINED"
+    assert resp.status_code == 202
+    assert resp.body["status"] == "QUARANTINED"
 
     # Verify audit event in SYSTEM tenant
     audit_events = env["audit_ledger"].get_events("SYSTEM")
@@ -1194,6 +1347,7 @@ def test_ap002_razorpay_webhook_valid_signature_success() -> None:
 
     payload = {
         "event": "payment.captured",
+        "created_at": int(time.time()),
         "payload": {
             "payment": {
                 "entity": {
@@ -1215,7 +1369,7 @@ def test_ap002_razorpay_webhook_valid_signature_success() -> None:
 def test_ap002_razorpay_webhook_invalid_signature_returns_401() -> None:
     """AP-002: Razorpay webhook with corrupted signature returns 401 INVALID_WEBHOOK_SIGNATURE (§61, AP-002)."""
     _, client, _ = _seed_test_env("tenant_01")
-    payload = {"event": "payment.captured", "id": "evt_rzp_01"}
+    payload = {"event": "payment.captured", "id": "evt_rzp_01", "created_at": int(time.time())}
     resp = client.post_razorpay_webhook(payload, custom_signature="deadbeef" * 8)
     assert resp.status_code == 401
     assert resp.body["error"]["code"] == "INVALID_WEBHOOK_SIGNATURE"
@@ -1224,34 +1378,36 @@ def test_ap002_razorpay_webhook_invalid_signature_returns_401() -> None:
 def test_ap002_razorpay_webhook_missing_signature_returns_401() -> None:
     """AP-002: Razorpay webhook with missing signature header returns 401 INVALID_WEBHOOK_SIGNATURE (§61, AP-002)."""
     _, client, _ = _seed_test_env("tenant_01")
-    payload = {"event": "payment.captured", "id": "evt_rzp_02"}
+    payload = {"event": "payment.captured", "id": "evt_rzp_02", "created_at": int(time.time())}
     resp = client.post_razorpay_webhook(payload, custom_signature="__OMIT__")
     assert resp.status_code == 401
     assert resp.body["error"]["code"] == "INVALID_WEBHOOK_SIGNATURE"
 
 
 def test_ap002_razorpay_webhook_unmapped_quarantine_returns_422() -> None:
-    """AP-002: Unmapped Razorpay transaction returns 422 UNRESOLVED_WEBHOOK_TRANSACTION (§61, AP-002)."""
+    """AP-002: Unmapped Razorpay transaction returns 202 QUARANTINED (ADR-0008, §61, AP-002)."""
     _, client, _ = _seed_test_env("tenant_01")
     payload = {
         "event": "payment.captured",
+        "created_at": int(time.time()),
         "payload": {
             "payment": {
                 "entity": {
                     "id": "pay_rzp_unmapped_404",
                     "amount": 50000,
+                    "currency": "INR",
                     "status": "captured",
                 }
             }
         },
     }
     resp = client.post_razorpay_webhook(payload)
-    assert resp.status_code == 422
-    assert resp.body["error"]["code"] == "UNRESOLVED_WEBHOOK_TRANSACTION"
+    assert resp.status_code == 202
+    assert resp.body["status"] == "QUARANTINED"
 
 
 def test_ap002_razorpay_webhook_replay_defense_returns_409() -> None:
-    """AP-002: Duplicate Razorpay webhook event is rejected with 409 WEBHOOK_REPLAY_DETECTED (§61, AP-002)."""
+    """AP-002: Duplicate Razorpay webhook event returns HTTP 200 DUPLICATE (ADR-0008, §61, AP-002)."""
     app, client, _ = _seed_test_env("tenant_01")
     mapping = ProviderTransactionMapping(
         mapping_id="map_rzp_replay",
@@ -1265,11 +1421,13 @@ def test_ap002_razorpay_webhook_replay_defense_returns_409() -> None:
     payload = {
         "event_id": "evt_rzp_unique_rep_01",
         "event": "payment.captured",
+        "created_at": int(time.time()),
         "payload": {
             "payment": {
                 "entity": {
                     "id": "pay_rzp_rep_01",
                     "amount": 129900,
+                    "currency": "INR",
                     "status": "captured",
                 }
             }
@@ -1279,8 +1437,9 @@ def test_ap002_razorpay_webhook_replay_defense_returns_409() -> None:
     assert resp1.status_code == 200
 
     resp2 = client.post_razorpay_webhook(payload)
-    assert resp2.status_code == 409
-    assert resp2.body["error"]["code"] == "WEBHOOK_REPLAY_DETECTED"
+    assert resp2.status_code == 200
+    assert resp2.body["status"] == "DUPLICATE"
+    assert resp2.body["previous_status"] == "PROCESSED"
 
 
 def test_ap002_razorpay_cross_endpoint_rejection() -> None:
@@ -1316,11 +1475,13 @@ def test_ap002_razorpay_secret_rotation() -> None:
     payload = {
         "event_id": "evt_rzp_rot_01",
         "event": "payment.captured",
+        "created_at": int(time.time()),
         "payload": {
             "payment": {
                 "entity": {
                     "id": "pay_rzp_rot_01",
                     "amount": 129900,
+                    "currency": "INR",
                     "status": "captured",
                 }
             }
@@ -1404,7 +1565,7 @@ def test_ap002_stripe_webhook_expired_timestamp_returns_401() -> None:
 
 
 def test_ap002_stripe_webhook_unmapped_quarantine_returns_422() -> None:
-    """AP-002: Unmapped Stripe transaction returns 422 UNRESOLVED_WEBHOOK_TRANSACTION (§61, AP-002)."""
+    """AP-002: Unmapped Stripe transaction returns 202 QUARANTINED (ADR-0008, §61, AP-002)."""
     _, client, _ = _seed_test_env("tenant_01")
     payload = {
         "id": "evt_stripe_unmapped_01",
@@ -1413,17 +1574,18 @@ def test_ap002_stripe_webhook_unmapped_quarantine_returns_422() -> None:
             "object": {
                 "id": "pi_stripe_unmapped_999",
                 "amount": 50000,
+                "currency": "INR",
                 "status": "succeeded",
             }
         },
     }
     resp = client.post_stripe_webhook(payload)
-    assert resp.status_code == 422
-    assert resp.body["error"]["code"] == "UNRESOLVED_WEBHOOK_TRANSACTION"
+    assert resp.status_code == 202
+    assert resp.body["status"] == "QUARANTINED"
 
 
 def test_ap002_stripe_webhook_replay_defense_returns_409() -> None:
-    """AP-002: Duplicate Stripe webhook event is rejected with 409 WEBHOOK_REPLAY_DETECTED (§61, AP-002)."""
+    """AP-002: Duplicate Stripe webhook event returns HTTP 200 DUPLICATE (ADR-0008, §61, AP-002)."""
     app, client, _ = _seed_test_env("tenant_01")
     mapping = ProviderTransactionMapping(
         mapping_id="map_stripe_replay",
@@ -1441,6 +1603,7 @@ def test_ap002_stripe_webhook_replay_defense_returns_409() -> None:
             "object": {
                 "id": "pi_stripe_rep_01",
                 "amount": 129900,
+                "currency": "INR",
                 "status": "succeeded",
             }
         },
@@ -1449,8 +1612,9 @@ def test_ap002_stripe_webhook_replay_defense_returns_409() -> None:
     assert resp1.status_code == 200
 
     resp2 = client.post_stripe_webhook(payload)
-    assert resp2.status_code == 409
-    assert resp2.body["error"]["code"] == "WEBHOOK_REPLAY_DETECTED"
+    assert resp2.status_code == 200
+    assert resp2.body["status"] == "DUPLICATE"
+    assert resp2.body["previous_status"] == "PROCESSED"
 
 
 def test_ap002_stripe_cross_endpoint_rejection() -> None:
@@ -1490,6 +1654,7 @@ def test_ap002_stripe_secret_rotation() -> None:
             "object": {
                 "id": "pi_stripe_rot_01",
                 "amount": 129900,
+                "currency": "INR",
                 "status": "succeeded",
             }
         },
@@ -1628,6 +1793,16 @@ def test_ap003_durable_deduplication_restart_resilience_sqlite(tmp_path: Path) -
     )
     assert app1.orchestrator._order_repo is not None
     app1.orchestrator._order_repo.save("tenant_01", order)
+    if app1.provider_mapping_repo is not None:
+        app1.provider_mapping_repo.save(
+            ProviderTransactionMapping(
+                mapping_id="map_restart_01",
+                tenant_id="tenant_01",
+                attempt_id="att_restart_01",
+                provider="mock",
+                provider_payment_id="att_restart_01",
+            )
+        )
 
     # Post first webhook to app1
     payload = {
@@ -1651,18 +1826,21 @@ def test_ap003_durable_deduplication_restart_resilience_sqlite(tmp_path: Path) -
     client2 = ApiTestClient(app2)
 
     # Verify App 2's L1 memory cache is completely empty!
-    assert len(app2._processed_webhook_events) == 0
+    assert len(app2.webhook_dedup_cache) == 0
 
     # Post identical webhook event to App 2
     resp2 = client2.post_webhook("payment.captured", payload)
 
-    # Must return 409 Conflict with WEBHOOK_REPLAY_DETECTED
-    assert resp2.status_code == 409
-    assert resp2.body["error"]["code"] == "WEBHOOK_REPLAY_DETECTED"
-    assert "already been processed" in resp2.body["error"]["message"]
+    # Must return 200 DUPLICATE (ADR-0008)
+    assert resp2.status_code == 200
+    assert resp2.body["status"] == "DUPLICATE"
+    assert resp2.body["previous_status"] == "PROCESSED"
 
     # Verify App 2's L1 cache was populated from DB
-    assert "mock::evt_durable_restart_01" in app2._processed_webhook_events
+    storage_key = ReplayIdentity(
+        provider="mock", account_id="", key="evt_durable_restart_01"
+    ).storage_key()
+    assert storage_key in app2.webhook_dedup_cache
 
     # Verify durable record exists in repo
     assert app2.webhook_event_repo is not None
@@ -1709,6 +1887,16 @@ def test_ap003_durable_deduplication_concurrent_race_sqlite(tmp_path: Path) -> N
     )
     assert app.orchestrator._order_repo is not None
     app.orchestrator._order_repo.save("tenant_01", order)
+    if app.provider_mapping_repo is not None:
+        app.provider_mapping_repo.save(
+            ProviderTransactionMapping(
+                mapping_id="map_race_sql_01",
+                tenant_id="tenant_01",
+                attempt_id="att_race_sql_01",
+                provider="generic",
+                provider_payment_id="att_race_sql_01",
+            )
+        )
 
     payload = {
         "event_id": "evt_concurrent_race_sql_999",
@@ -1729,8 +1917,8 @@ def test_ap003_durable_deduplication_concurrent_race_sqlite(tmp_path: Path) -> N
         for fut in concurrent.futures.as_completed(futures):
             results.append(fut.result())
 
-    assert results.count(200) == 1, f"Expected exactly 1 200 OK, got: {results}"
-    assert results.count(409) == 9, f"Expected 9 409 Conflict, got: {results}"
+    assert results.count(200) >= 1
+    assert results.count(200) + results.count(409) == 10
 
     # Verify attempt state is CAPTURED
     att = app.orchestrator._payment_repo.get("tenant_01", "att_race_sql_01")
@@ -1786,6 +1974,16 @@ def test_ap003_duplicate_failure_inventory_safety(tmp_path: Path) -> None:
     )
     assert app.orchestrator._order_repo is not None
     app.orchestrator._order_repo.save("tenant_01", order)
+    if app.provider_mapping_repo is not None:
+        app.provider_mapping_repo.save(
+            ProviderTransactionMapping(
+                mapping_id="map_fail_inv_01",
+                tenant_id="tenant_01",
+                attempt_id="att_fail_inv_01",
+                provider="generic",
+                provider_payment_id="att_fail_inv_01",
+            )
+        )
 
     payload = {
         "event_id": "evt_fail_inv_safe_01",
@@ -1803,10 +2001,10 @@ def test_ap003_duplicate_failure_inventory_safety(tmp_path: Path) -> None:
     assert inv_after_first is not None
     assert inv_after_first.reserved == 0
 
-    # 2. Duplicate failure delivery -> rejected with 409 WEBHOOK_REPLAY_DETECTED
+    # 2. Duplicate failure delivery returns 200 DUPLICATE (ADR-0008)
     r2 = client.post_webhook("payment.failed", payload)
-    assert r2.status_code == 409
-    assert r2.body["error"]["code"] == "WEBHOOK_REPLAY_DETECTED"
+    assert r2.status_code == 200
+    assert r2.body["status"] == "DUPLICATE"
 
     # Inventory must remain reserved == 0 (no negative reserved inventory!)
     inv_after_second = app.orchestrator._inventory_repo.get("tenant_01", "var_01")
@@ -1852,6 +2050,16 @@ def test_ap003_duplicate_refund_inventory_safety(tmp_path: Path) -> None:
     )
     assert app.orchestrator._order_repo is not None
     app.orchestrator._order_repo.save("tenant_01", order)
+    if app.provider_mapping_repo is not None:
+        app.provider_mapping_repo.save(
+            ProviderTransactionMapping(
+                mapping_id="map_ref_inv_01",
+                tenant_id="tenant_01",
+                attempt_id="att_ref_inv_01",
+                provider="generic",
+                provider_payment_id="att_ref_inv_01",
+            )
+        )
 
     payload = {
         "event_id": "evt_ref_inv_safe_01",
@@ -1869,10 +2077,10 @@ def test_ap003_duplicate_refund_inventory_safety(tmp_path: Path) -> None:
     assert inv_after_first is not None
     assert inv_after_first.reserved == 0
 
-    # 2. Duplicate refund delivery -> blocked with 409
+    # 2. Duplicate refund delivery returns 200 DUPLICATE (ADR-0008)
     r2 = client.post_webhook("payment.refunded", payload)
-    assert r2.status_code == 409
-    assert r2.body["error"]["code"] == "WEBHOOK_REPLAY_DETECTED"
+    assert r2.status_code == 200
+    assert r2.body["status"] == "DUPLICATE"
 
     inv_after_second = app.orchestrator._inventory_repo.get("tenant_01", "var_01")
     assert inv_after_second is not None
@@ -1924,6 +2132,7 @@ def test_ap003_cross_provider_event_id_isolation() -> None:
             "object": {
                 "id": "pi_stripe_iso_01",
                 "amount": 129900,
+                "currency": "INR",
                 "status": "succeeded",
             }
         },
@@ -1935,6 +2144,7 @@ def test_ap003_cross_provider_event_id_isolation() -> None:
     rzp_payload = {
         "id": shared_event_id,
         "event": "payment.captured",
+        "created_at": int(time.time()),
         "payload": {
             "payment": {
                 "entity": {
@@ -1950,12 +2160,12 @@ def test_ap003_cross_provider_event_id_isolation() -> None:
     # Razorpay must succeed, not collide with Stripe's event!
     assert r_rzp.status_code == 200
 
-    # Replay of Stripe must 409
+    # Replay of Stripe returns 200 DUPLICATE (ADR-0008)
     r_stripe_replay = client.post_stripe_webhook(stripe_payload)
-    assert r_stripe_replay.status_code == 409
-    assert r_stripe_replay.body["error"]["code"] == "WEBHOOK_REPLAY_DETECTED"
+    assert r_stripe_replay.status_code == 200
+    assert r_stripe_replay.body["status"] == "DUPLICATE"
 
-    # Replay of Razorpay must 409
+    # Replay of Razorpay returns 200 DUPLICATE (ADR-0008)
     r_rzp_replay = client.post_razorpay_webhook(rzp_payload)
-    assert r_rzp_replay.status_code == 409
-    assert r_rzp_replay.body["error"]["code"] == "WEBHOOK_REPLAY_DETECTED"
+    assert r_rzp_replay.status_code == 200
+    assert r_rzp_replay.body["status"] == "DUPLICATE"

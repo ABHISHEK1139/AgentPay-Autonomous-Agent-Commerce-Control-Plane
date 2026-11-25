@@ -1,4 +1,4 @@
-"""Supply Chain Security: CycloneDX 1.5 JSON SBOM & SLSA 1.2 Provenance Service (§57, §130).
+"""Supply Chain Security: CycloneDX 1.7 JSON SBOM & SLSA 1.2 Provenance Service (§57, §130).
 
 Provides programmatic access to Software Bill of Materials (SBOM) and SLSA build
 provenance attestations from within the application and API layers.
@@ -20,7 +20,7 @@ def get_repo_root() -> Path:
 
 
 def get_cyclonedx_sbom(repo_root: Path | None = None) -> dict[str, Any]:
-    """Retrieve CycloneDX 1.5 JSON Software Bill of Materials."""
+    """Retrieve CycloneDX 1.7 JSON Software Bill of Materials."""
     import sys
 
     root = repo_root or get_repo_root()
@@ -51,8 +51,8 @@ def get_sbom_metadata(repo_root: Path | None = None) -> dict[str, Any]:
     prov = get_slsa_provenance(root)
 
     return {
-        "format": "CycloneDX-1.5",
-        "spec_version": sbom.get("specVersion", "1.5"),
+        "format": "CycloneDX-1.7",
+        "spec_version": sbom.get("specVersion", "1.7"),
         "serial_number": sbom.get("serialNumber"),
         "component_count": len(sbom.get("components", [])),
         "slsa_predicate_type": prov.get("predicateType"),

@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import logging
 import threading
-from collections import defaultdict
+from collections import OrderedDict
 from datetime import UTC, datetime, timedelta
 from typing import Any
 
@@ -33,6 +33,7 @@ class AbuseDetector:
         scraping_burst_window_seconds: int = 10,
         spend_velocity_threshold_minor_units: int = 500_000,
         spend_velocity_window_seconds: int = 60,
+        max_tracked_keys: int = 10_000,
     ) -> None:
         self.audit_ledger = audit_ledger
         self.agent_repo = agent_repo
@@ -42,21 +43,31 @@ class AbuseDetector:
         self.scraping_burst_window = timedelta(seconds=scraping_burst_window_seconds)
         self.spend_velocity_threshold = spend_velocity_threshold_minor_units
         self.spend_velocity_window = timedelta(seconds=spend_velocity_window_seconds)
+        self._max_tracked_keys = max_tracked_keys
 
         self._lock = threading.Lock()
-        # client_ip -> list of failure datetimes
-        self._auth_failures: dict[str, list[datetime]] = defaultdict(list)
-        # (tenant_id, client_ip) -> list of catalog query datetimes
-        self._catalog_queries: dict[tuple[str, str], list[datetime]] = defaultdict(list)
-        # (tenant_id, agent_id) -> list of (datetime, amount_minor)
-        self._spend_records: dict[tuple[str, str], list[tuple[datetime, int]]] = defaultdict(list)
+        # client_ip -> list of failure datetimes (bounded FIFO eviction)
+        self._auth_failures: OrderedDict[str, list[datetime]] = OrderedDict()
+        # (tenant_id, client_ip) -> list of catalog query datetimes (bounded FIFO eviction)
+        self._catalog_queries: OrderedDict[tuple[str, str], list[datetime]] = OrderedDict()
+        # (tenant_id, agent_id) -> list of (datetime, amount_minor) (bounded FIFO eviction)
+        self._spend_records: OrderedDict[tuple[str, str], list[tuple[datetime, int]]] = (
+            OrderedDict()
+        )
 
     def record_auth_failure(
-        self, client_ip: str, tenant_id: str = "system"
+        self,
+        client_ip: str,
+        tenant_id: str = "system",
+        asserted_tenant_hint: str | None = None,
     ) -> SecurityEvent | None:
         """Records an authentication failure and triggers mitigation if threshold breached."""
         now = datetime.now(UTC)
         with self._lock:
+            if client_ip not in self._auth_failures:
+                if len(self._auth_failures) >= self._max_tracked_keys:
+                    self._auth_failures.popitem(last=False)
+                self._auth_failures[client_ip] = []
             history = self._auth_failures[client_ip]
             history.append(now)
             # Prune outside window
@@ -65,14 +76,22 @@ class AbuseDetector:
             count = len(self._auth_failures[client_ip])
 
         if count >= self.credential_stuffing_threshold:
+            effective_hint = (
+                asserted_tenant_hint
+                if asserted_tenant_hint is not None
+                else (tenant_id if tenant_id.lower() != "system" else "")
+            )[:255]
             event = SecurityEvent(
-                tenant_id=tenant_id,
+                tenant_id="system",
                 event_type=SecurityEventType.CREDENTIAL_STUFFING,
                 severity=SecuritySeverity.HIGH,
                 action_taken=SecurityActionTaken.BLOCK,
                 description=f"Credential stuffing detected: {count} failed auth attempts in {self.credential_stuffing_window.total_seconds()}s",
                 client_ip=client_ip,
-                details={"failure_count": count},
+                details={
+                    "failure_count": count,
+                    "asserted_tenant_hint": effective_hint,
+                },
             )
             self._handle_security_event(event)
             return event
@@ -83,6 +102,10 @@ class AbuseDetector:
         now = datetime.now(UTC)
         key = (tenant_id, client_ip)
         with self._lock:
+            if key not in self._catalog_queries:
+                if len(self._catalog_queries) >= self._max_tracked_keys:
+                    self._catalog_queries.popitem(last=False)
+                self._catalog_queries[key] = []
             history = self._catalog_queries[key]
             history.append(now)
             cutoff = now - self.scraping_burst_window
@@ -110,6 +133,10 @@ class AbuseDetector:
         now = datetime.now(UTC)
         key = (tenant_id, agent_id)
         with self._lock:
+            if key not in self._spend_records:
+                if len(self._spend_records) >= self._max_tracked_keys:
+                    self._spend_records.popitem(last=False)
+                self._spend_records[key] = []
             history = self._spend_records[key]
             history.append((now, amount_minor_units))
             cutoff = now - self.spend_velocity_window

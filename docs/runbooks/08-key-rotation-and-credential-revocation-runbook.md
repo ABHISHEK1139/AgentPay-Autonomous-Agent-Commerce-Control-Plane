@@ -221,5 +221,5 @@ Credential lifecycle transitions emit security audit events:
 ---
 
 ## 8. Related References & Runbooks
-- [01-agent-revocation-runbook.md](file:///docs/runbooks/01-agent-revocation-runbook.md) — Revoking the agent identity itself.
-- [02-emergency-kill-switch-runbook.md](file:///docs/runbooks/02-emergency-kill-switch-runbook.md) — Emergency cluster freeze.
+- [01-agent-revocation-runbook.md](01-agent-revocation-runbook.md) — Revoking the agent identity itself.
+- [02-emergency-kill-switch-runbook.md](02-emergency-kill-switch-runbook.md) — Emergency cluster freeze.

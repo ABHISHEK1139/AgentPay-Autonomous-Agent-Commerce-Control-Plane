@@ -1,0 +1,9 @@
+{
+  "provider": "razorpay",
+  "raw_event_type": "payment.failed",
+  "canonical_event_type": "payment.failed",
+  "amount_minor": 299900,
+  "currency": "INR",
+  "provider_payment_id": "pay_sample_fail_01",
+  "provider_order_id": "order_sample_fail_01"
+}

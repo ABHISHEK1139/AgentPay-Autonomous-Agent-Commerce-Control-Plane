@@ -7,6 +7,8 @@ DNS resolution pre-flight validation to prevent DNS rebinding TOCTOU attacks.
 
 from __future__ import annotations
 
+import concurrent.futures
+import contextlib
 import fnmatch
 import http.client
 import ipaddress
@@ -17,6 +19,10 @@ from dataclasses import dataclass
 from typing import Any, Final
 
 from agentpay.domain.errors import DomainError
+
+_DNS_EXECUTOR = concurrent.futures.ThreadPoolExecutor(
+    max_workers=8, thread_name_prefix="agentpay-ssrf-dns"
+)
 
 
 class SSRFError(DomainError):
@@ -276,20 +282,24 @@ class OutboundUrlValidator:
         )
 
     def _resolve_and_validate_hostname(self, host: str, port: int) -> list[str]:
-        """Resolves host via DNS and validates every returned IP address."""
-        old_timeout = socket.getdefaulttimeout()
+        """Resolves host via DNS with thread-safe timeout and validates every returned IP address."""
+        timeout = max(0.01, float(self._config.dns_timeout_seconds))
+        future = _DNS_EXECUTOR.submit(
+            socket.getaddrinfo,
+            host,
+            port,
+            family=socket.AF_UNSPEC,
+            type=socket.SOCK_STREAM,
+        )
         try:
-            socket.setdefaulttimeout(self._config.dns_timeout_seconds)
-            addr_info = socket.getaddrinfo(
-                host,
-                port,
-                family=socket.AF_UNSPEC,
-                type=socket.SOCK_STREAM,
-            )
+            addr_info = future.result(timeout=timeout)
+        except concurrent.futures.TimeoutError as exc:
+            future.cancel()
+            raise DNSResolutionError(
+                f"DNS resolution timed out for '{host}' after {timeout}s"
+            ) from exc
         except (socket.gaierror, socket.herror, OSError) as exc:
             raise DNSResolutionError(f"DNS resolution failed for '{host}': {exc}") from exc
-        finally:
-            socket.setdefaulttimeout(old_timeout)
 
         if not addr_info:
             raise DNSResolutionError(f"DNS returned no IP addresses for '{host}'")
@@ -364,3 +374,41 @@ def open_pinned_connection(
         port=target.port,
         timeout=timeout,
     )
+
+
+def inject_traceparent_header(
+    headers: dict[str, str] | None = None, trace_id: str | None = None
+) -> dict[str, str]:
+    """Inject a W3C traceparent header into outbound HTTP headers (Req 16.4, ADR-0014)."""
+    out = dict(headers) if headers is not None else {}
+    if not any(k.lower() == "traceparent" for k in out):
+        t_id = trace_id
+        if not t_id:
+            try:
+                from agentpay.infrastructure.observability.json_log_formatter import (
+                    get_current_trace_id,
+                )
+
+                t_id = get_current_trace_id()
+            except ImportError:
+                pass
+        if not t_id:
+            with contextlib.suppress(Exception):
+                from agentpay.infrastructure.observability.tracer import (
+                    _CURRENT_TRACE_ID,
+                )
+
+                t_id = _CURRENT_TRACE_ID.get()
+        if not t_id or not (len(t_id) == 32 and all(c in "0123456789abcdefABCDEF" for c in t_id)):
+            from agentpay.infrastructure.observability.trace_context import generate_trace_id
+
+            t_id = generate_trace_id()
+        from agentpay.infrastructure.observability.trace_context import (
+            TraceContext,
+            format_traceparent,
+            generate_span_id,
+        )
+
+        s_id = generate_span_id()
+        out["traceparent"] = format_traceparent(TraceContext("00", t_id.lower(), s_id, "01"))
+    return out

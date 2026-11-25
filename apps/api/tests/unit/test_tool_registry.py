@@ -791,7 +791,8 @@ def test_api_product_evidence_endpoint_and_fail_closed_tool() -> None:
     )
     app = AgentPayApiApp(orchestrator=orchestrator, credential_repo=credential_repo)
     client = ApiTestClient(app, default_tenant=tenant_id)
-    valid_token = client.create_token(tenant_id=tenant_id, principal_id="agent_01")
+    # BUG-03 / ADR-0010: create an explicit agent token (role=None) rather than default BUYER role
+    valid_token = client.create_token(tenant_id=tenant_id, principal_id="agent_01", role=None)
     auth_headers = {
         "Authorization": f"Bearer {valid_token}",
         "X-Tenant-ID": tenant_id,
@@ -869,7 +870,8 @@ def test_api_tool_execution_endpoint_success_and_errors() -> None:
     assert body["error"]["code"] == "UNAUTHENTICATED"
 
     # Create authorized credential
-    valid_token = client.create_token(tenant_id=tenant_id, principal_id="agent_01")
+    # BUG-03 / ADR-0010: create an explicit agent token (role=None) rather than default BUYER role
+    valid_token = client.create_token(tenant_id=tenant_id, principal_id="agent_01", role=None)
     auth_headers = {
         "Authorization": f"Bearer {valid_token}",
         "X-Tenant-ID": tenant_id,

@@ -173,6 +173,6 @@ Every cross-tenant access denial generates a security audit event:
 ---
 
 ## 8. Related References & Runbooks
-- [01-agent-revocation-runbook.md](file:///docs/runbooks/01-agent-revocation-runbook.md) — Agent quarantine and revocation.
-- [08-key-rotation-and-credential-revocation-runbook.md](file:///docs/runbooks/08-key-rotation-and-credential-revocation-runbook.md) — Credential revocation.
-- [docs/operations/incident-runbook.md](file:///docs/operations/incident-runbook.md) — Incident command procedures.
+- [01-agent-revocation-runbook.md](01-agent-revocation-runbook.md) — Agent quarantine and revocation.
+- [08-key-rotation-and-credential-revocation-runbook.md](08-key-rotation-and-credential-revocation-runbook.md) — Credential revocation.
+- [docs/operations/incident-runbook.md](../operations/incident-runbook.md) — Incident command procedures.

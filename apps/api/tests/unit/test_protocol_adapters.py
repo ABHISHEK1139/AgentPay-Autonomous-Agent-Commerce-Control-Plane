@@ -390,7 +390,7 @@ def test_uap_adapter_validation_and_unsupported_action() -> None:
 
 
 def test_x402_adapter_inbound_and_outbound_happy_path() -> None:
-    adapter = X402Adapter()
+    adapter = X402Adapter(signing_secret="test_secret_for_x402_signing_32_bytes_long!")
 
     # Challenge header generation test
     chal = X402Challenge(
@@ -460,7 +460,7 @@ def test_x402_adapter_inbound_and_outbound_happy_path() -> None:
 
 
 def test_x402_adapter_validation_errors() -> None:
-    adapter = X402Adapter()
+    adapter = X402Adapter(signing_secret="test_secret_for_x402_signing_32_bytes_long!")
 
     # Unsupported version
     with pytest.raises(UnsupportedProtocolVersionError):
@@ -891,7 +891,12 @@ def test_domain_layer_never_imports_protocol_adapters() -> None:
 
 def test_malformed_protocol_input_raises_malformed_payload_error() -> None:
     """Verifies B-PROTO-01: Malformed inputs raise MalformedPayloadError (HTTP 422), never bare AttributeError."""
-    adapters: list[Any] = [ACPAdapter(), AP2Adapter(), UAPAdapter(), X402Adapter()]
+    adapters: list[Any] = [
+        ACPAdapter(),
+        AP2Adapter(),
+        UAPAdapter(),
+        X402Adapter(signing_secret="test_secret_for_x402_signing_32_bytes_long!"),
+    ]
 
     # 1. Non-dict or empty payloads passed to parse_payload raise MalformedPayloadError
     bad_payloads: tuple[Any, ...] = (None, {}, "", "string", [1, 2, 3], 42)

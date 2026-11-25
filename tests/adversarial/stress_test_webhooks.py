@@ -38,6 +38,7 @@ from agentpay.domain.payments import (
     OrderStatus,
     PaymentAttempt,
     PaymentStatus,
+    ProviderTransactionMapping,
     WebhookEventStatus,
 )
 
@@ -83,6 +84,17 @@ def _seed_test_env(
     )
     assert orch._order_repo is not None
     orch._order_repo.save(tenant_id, order)
+
+    if app.provider_mapping_repo is not None:
+        app.provider_mapping_repo.save(
+            ProviderTransactionMapping(
+                mapping_id="map_stress_01",
+                tenant_id=tenant_id,
+                attempt_id="att_stress_01",
+                provider="generic",
+                provider_payment_id="att_stress_01",
+            )
+        )
 
     return (
         app,
@@ -186,6 +198,8 @@ def probe_webhook_timestamp_window() -> dict[str, Any]:
         "event_id": "evt_ts_probe_01",
         "event_type": "payment.captured",
         "attempt_id": "att_stress_01",
+        "currency": "INR",
+        "amount_minor": 99900,
     }
 
     # 1. Past expiration (>300 seconds)
@@ -232,7 +246,7 @@ def probe_webhook_timestamp_window() -> dict[str, Any]:
 
     # 4. Valid within window (10s in past)
     valid_ts = int(time.time()) - 10
-    payload_valid = dict(payload, event_id="evt_ts_probe_valid")
+    payload_valid = dict(payload, event_id="evt_ts_probe_valid", currency="INR", amount_minor=99900)
     r_valid = client.post_webhook("payment.captured", payload_valid, timestamp=valid_ts)
     if r_valid.status_code != 200 or r_valid.body.get("status") != "PROCESSED":
         violations.append(
@@ -247,7 +261,7 @@ def probe_webhook_timestamp_window() -> dict[str, Any]:
 
 
 def probe_webhook_replay_protection() -> dict[str, Any]:
-    """Probe replay defense: duplicate event_id must fail closed with 409."""
+    """Probe replay defense: duplicate event_id returns 200 DUPLICATE (ADR-0008, Req 3.7, F-01, F-02)."""
     _, client, _ = _seed_test_env()
     violations: list[str] = []
 
@@ -255,6 +269,8 @@ def probe_webhook_replay_protection() -> dict[str, Any]:
         "event_id": "evt_replay_probe_99",
         "event_type": "payment.captured",
         "attempt_id": "att_stress_01",
+        "currency": "INR",
+        "amount_minor": 99900,
     }
 
     # First delivery
@@ -262,19 +278,19 @@ def probe_webhook_replay_protection() -> dict[str, Any]:
     if r1.status_code != 200 or r1.body.get("status") != "PROCESSED":
         violations.append(f"Initial delivery failed with {r1.status_code}")
 
-    # Immediate replay delivery
+    # Immediate replay delivery returns 200 DUPLICATE to avoid provider retry storm (ADR-0008)
     r2 = client.post_webhook("payment.captured", payload)
-    if r2.status_code != 409 or r2.body.get("error", {}).get("code") != "WEBHOOK_REPLAY_DETECTED":
+    if r2.status_code != 200 or r2.body.get("status") != "DUPLICATE":
         violations.append(
-            f"Replay delivery returned {r2.status_code}, expected 409 WEBHOOK_REPLAY_DETECTED"
+            f"Replay delivery returned {r2.status_code}, expected 200 DUPLICATE (ADR-0008)"
         )
 
-    # Replay with modified body still rejected by event_id idempotency
+    # Replay with modified body still identified by replay identity as DUPLICATE (ADR-0008)
     modified_payload = dict(payload, extra="malicious_mutation")
     r3 = client.post_webhook("payment.captured", modified_payload)
-    if r3.status_code != 409 or r3.body.get("error", {}).get("code") != "WEBHOOK_REPLAY_DETECTED":
+    if r3.status_code != 200 or r3.body.get("status") != "DUPLICATE":
         violations.append(
-            f"Modified replay returned {r3.status_code}, expected 409 WEBHOOK_REPLAY_DETECTED"
+            f"Modified replay returned {r3.status_code}, expected 200 DUPLICATE (ADR-0008)"
         )
 
     return {
@@ -285,7 +301,7 @@ def probe_webhook_replay_protection() -> dict[str, Any]:
 
 
 def probe_webhook_cross_tenant_isolation() -> dict[str, Any]:
-    """Probe cross-tenant boundary: webhook for tenant B cannot mutate tenant A payment."""
+    """Probe cross-tenant boundary: asserting differing tenant is quarantined with 202 (ADR-0008, Req 4.2, F-03)."""
     _, client, _ = _seed_test_env("tenant_01")
     violations: list[str] = []
 
@@ -293,13 +309,15 @@ def probe_webhook_cross_tenant_isolation() -> dict[str, Any]:
         "event_id": "evt_cross_tenant_probe",
         "event_type": "payment.captured",
         "attempt_id": "att_stress_01",
+        "currency": "INR",
+        "amount_minor": 99900,
     }
 
-    # Asserting tenant_02 when attempt is owned by tenant_01
+    # Asserting tenant_02 when attempt is owned by tenant_01 returns 202 QUARANTINED (TENANT_HINT_MISMATCH)
     r_cross = client.post_webhook("payment.captured", payload, tenant_id="tenant_02")
-    if r_cross.status_code != 400 or r_cross.body.get("error", {}).get("code") != "INVALID_PAYMENT":
+    if r_cross.status_code != 202 or r_cross.body.get("status") != "QUARANTINED":
         violations.append(
-            f"Cross-tenant webhook returned {r_cross.status_code}, expected 400 INVALID_PAYMENT"
+            f"Cross-tenant webhook returned {r_cross.status_code}, expected 202 QUARANTINED (ADR-0008, Req 4.2, F-03)"
         )
 
     return {
@@ -322,26 +340,37 @@ def probe_concurrent_replay_race() -> dict[str, Any]:
         "event_id": shared_event_id,
         "event_type": "payment.captured",
         "attempt_id": "att_stress_01",
+        "currency": "INR",
+        "amount_minor": 99900,
     }
 
-    results: list[int] = []
+    results: list[tuple[int, str]] = []
 
-    def _worker() -> int:
+    def _worker() -> tuple[int, str]:
         resp = client.post_webhook("payment.captured", payload)
-        return resp.status_code
+        st = resp.body.get("status") or resp.body.get("error", {}).get("code") or ""
+        return resp.status_code, st
 
     with concurrent.futures.ThreadPoolExecutor(max_workers=10) as executor:
         futures = [executor.submit(_worker) for _ in range(30)]
         for f in concurrent.futures.as_completed(futures):
             results.append(f.result())
 
-    success_count = results.count(200)
-    replay_count = results.count(409)
+    # Under ADR-0008, exactly 1 thread processes the event (200 PROCESSED).
+    # The remaining 29 deliveries receive either 409 WEBHOOK_IN_PROGRESS or 200 DUPLICATE.
+    processed_count = sum(1 for code, st in results if code == 200 and st == "PROCESSED")
+    replay_count = sum(
+        1
+        for code, st in results
+        if (code == 409 and st == "WEBHOOK_IN_PROGRESS") or (code == 200 and st == "DUPLICATE")
+    )
 
-    if success_count != 1:
-        violations.append(f"Expected exactly 1 success (HTTP 200), got {success_count}")
-    if replay_count != 29:
-        violations.append(f"Expected exactly 29 replays (HTTP 409), got {replay_count}")
+    if processed_count != 1:
+        violations.append(f"Expected exactly 1 success (HTTP 200 PROCESSED), got {processed_count}")
+    if processed_count + replay_count != 30:
+        violations.append(
+            f"Expected exactly 29 replays (HTTP 409 or 200 DUPLICATE), got {replay_count} (total={processed_count + replay_count})"
+        )
 
     # Verify attempt status is CAPTURED exactly once
     attempt = env["payment_repo"].get("tenant_01", "att_stress_01")
@@ -353,7 +382,7 @@ def probe_concurrent_replay_race() -> dict[str, Any]:
     return {
         "probe": "probe_concurrent_replay_race",
         "passed": len(violations) == 0,
-        "success_count": success_count,
+        "success_count": processed_count,
         "replay_count": replay_count,
         "violations": violations,
     }
@@ -376,6 +405,8 @@ def probe_saga_compensation_invariants() -> dict[str, Any]:
         "event_type": "payment.failed",
         "attempt_id": "att_stress_01",
         "reason": "Card declined: restricted card",
+        "currency": "INR",
+        "amount_minor": 99900,
     }
     r_fail = client.post_webhook("payment.failed", payload_fail)
     if r_fail.status_code != 200 or r_fail.body.get("payment_status") != "FAILED":
@@ -401,6 +432,17 @@ def probe_saga_compensation_invariants() -> dict[str, Any]:
     )
     env["payment_repo"].save("tenant_01", attempt_ref)
 
+    if client.app.provider_mapping_repo is not None:
+        client.app.provider_mapping_repo.save(
+            ProviderTransactionMapping(
+                mapping_id="map_refund_probe",
+                tenant_id="tenant_01",
+                attempt_id="att_refund_probe",
+                provider="generic",
+                provider_payment_id="att_refund_probe",
+            )
+        )
+
     order_ref = Order(
         order_id="ord_refund_probe",
         tenant_id="tenant_01",
@@ -422,6 +464,8 @@ def probe_saga_compensation_invariants() -> dict[str, Any]:
         "attempt_id": "att_refund_probe",
         "refund_id": "ref_adv_001",
         "reason": "Merchant initiated refund",
+        "currency": "INR",
+        "amount_minor": 50000,
     }
     r_ref = client.post_webhook("payment.refunded", payload_ref)
     if r_ref.status_code != 200 or r_ref.body.get("payment_status") != "REFUNDED":
@@ -484,6 +528,17 @@ def probe_restart_resilience_durable_dedup() -> dict[str, Any]:
         assert app1.orchestrator._order_repo is not None
         app1.orchestrator._order_repo.save("tenant_01", order)
 
+        if app1.provider_mapping_repo is not None:
+            app1.provider_mapping_repo.save(
+                ProviderTransactionMapping(
+                    mapping_id="map_adv_res_01",
+                    tenant_id="tenant_01",
+                    attempt_id="att_adv_res_01",
+                    provider="mock",
+                    provider_payment_id="att_adv_res_01",
+                )
+            )
+
         payload = {
             "event_id": "evt_adv_restart_dedup_01",
             "event_type": "payment.captured",
@@ -500,14 +555,18 @@ def probe_restart_resilience_durable_dedup() -> dict[str, Any]:
         app2 = create_app(database_url=db_url, seed_demo_data=False, tenant_id="tenant_01")
         client2 = ApiTestClient(app2)
 
-        if len(app2._processed_webhook_events) != 0:
+        if len(app2.webhook_dedup_cache) != 0:
             violations.append("App 2 in-memory cache was not empty on startup")
 
         r2 = client2.post_webhook("payment.captured", payload)
-        if r2.status_code != 409:
-            violations.append(f"Replay against fresh App 2 returned {r2.status_code}, expected 409")
-        if r2.body.get("error", {}).get("code") != "WEBHOOK_REPLAY_DETECTED":
-            violations.append(f"Expected code WEBHOOK_REPLAY_DETECTED, got {r2.body}")
+        if r2.status_code != 200:
+            violations.append(
+                f"Replay against fresh App 2 returned {r2.status_code}, expected 200 DUPLICATE (ADR-0008)"
+            )
+        if r2.body.get("status") != "DUPLICATE":
+            violations.append(f"Expected status DUPLICATE, got {r2.body}")
+        if r2.body.get("previous_status") != "PROCESSED":
+            violations.append(f"Expected previous_status PROCESSED, got {r2.body}")
 
         stored = (
             app2.webhook_event_repo.find_by_provider_event("mock", "evt_adv_restart_dedup_01")
@@ -561,6 +620,17 @@ def probe_multi_instance_concurrency_race() -> dict[str, Any]:
         assert app_a.orchestrator._order_repo is not None
         app_a.orchestrator._order_repo.save("tenant_01", order)
 
+        if app_a.provider_mapping_repo is not None:
+            app_a.provider_mapping_repo.save(
+                ProviderTransactionMapping(
+                    mapping_id="map_adv_multi_01",
+                    tenant_id="tenant_01",
+                    attempt_id="att_adv_multi_01",
+                    provider="mock",
+                    provider_payment_id="att_adv_multi_01",
+                )
+            )
+
         payload = {
             "event_id": "evt_adv_multi_race_01",
             "event_type": "payment.captured",
@@ -569,27 +639,34 @@ def probe_multi_instance_concurrency_race() -> dict[str, Any]:
             "amount": {"minor_units": 99900, "currency": "INR"},
         }
 
-        results: list[int] = []
+        results: list[tuple[int, str]] = []
 
-        def _race_worker(idx: int) -> int:
+        def _race_worker(idx: int) -> tuple[int, str]:
             app = app_a if idx % 2 == 0 else app_b
             client = ApiTestClient(app)
             resp = client.post_webhook("payment.captured", payload)
-            return resp.status_code
+            st = resp.body.get("status") or resp.body.get("error", {}).get("code") or ""
+            return resp.status_code, st
 
         with concurrent.futures.ThreadPoolExecutor(max_workers=20) as executor:
             futures = [executor.submit(_race_worker, i) for i in range(20)]
             for fut in concurrent.futures.as_completed(futures):
                 results.append(fut.result())
 
-        success_count = results.count(200)
-        conflict_count = results.count(409)
+        success_count = sum(1 for code, st in results if code == 200 and st == "PROCESSED")
+        replay_count = sum(
+            1
+            for code, st in results
+            if (code == 409 and st == "WEBHOOK_IN_PROGRESS") or (code == 200 and st == "DUPLICATE")
+        )
 
         if success_count != 1:
-            violations.append(f"Expected exactly 1 success (200), got {success_count} (out of 20)")
-        if conflict_count != 19:
             violations.append(
-                f"Expected exactly 19 conflicts (409), got {conflict_count} (out of 20)"
+                f"Expected exactly 1 success (200 PROCESSED), got {success_count} (out of 20)"
+            )
+        if success_count + replay_count != 20:
+            violations.append(
+                f"Expected exactly 19 replays (409 or 200 DUPLICATE), got {replay_count} (total={success_count + replay_count})"
             )
 
     return {

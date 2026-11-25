@@ -202,6 +202,6 @@ Reconciliation emits definitive audit events:
 ---
 
 ## 8. Related References & Runbooks
-- [02-emergency-kill-switch-runbook.md](file:///docs/runbooks/02-emergency-kill-switch-runbook.md) — Halting payments during widespread PSP outages.
-- [04-audit-chain-tamper-recovery-runbook.md](file:///docs/runbooks/04-audit-chain-tamper-recovery-runbook.md) — Audit chain verification.
-- [docs/operations/incident-runbook.md](file:///docs/operations/incident-runbook.md) — Incident response framework.
+- [02-emergency-kill-switch-runbook.md](02-emergency-kill-switch-runbook.md) — Halting payments during widespread PSP outages.
+- [04-audit-chain-tamper-recovery-runbook.md](04-audit-chain-tamper-recovery-runbook.md) — Audit chain verification.
+- [docs/operations/incident-runbook.md](../operations/incident-runbook.md) — Incident response framework.

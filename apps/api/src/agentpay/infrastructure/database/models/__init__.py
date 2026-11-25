@@ -15,6 +15,7 @@ from agentpay.infrastructure.database.models.commerce import (
     ProductVariantModel,
 )
 from agentpay.infrastructure.database.models.credential import CredentialModel
+from agentpay.infrastructure.database.models.dpop import DpopProofJtiModel
 from agentpay.infrastructure.database.models.emergency_pause import (
     EmergencyPauseRecordModel,
 )
@@ -26,15 +27,20 @@ from agentpay.infrastructure.database.models.payments import (
     IdempotencyRecordModel,
     RefundModel,
 )
+from agentpay.infrastructure.database.models.protocol_session import (
+    AcpCheckoutSessionModel,
+)
 from agentpay.infrastructure.database.models.provider_mapping import (
     ProviderTransactionMappingModel,
 )
 from agentpay.infrastructure.database.models.provider_webhook_event import (
     ProviderWebhookEventModel,
 )
+from agentpay.infrastructure.database.models.rate_limit import RateLimitBucketModel
 from agentpay.infrastructure.database.models.tenant import TenantModel, UserModel
 
 __all__ = [
+    "AcpCheckoutSessionModel",
     "AgentModel",
     "AgentPermissionsModel",
     "ApprovalModel",
@@ -43,6 +49,7 @@ __all__ = [
     "CartItemModel",
     "CartModel",
     "CredentialModel",
+    "DpopProofJtiModel",
     "EmergencyPauseRecordModel",
     "EvidenceModel",
     "IdempotencyRecordModel",
@@ -55,6 +62,7 @@ __all__ = [
     "ProductVariantModel",
     "ProviderTransactionMappingModel",
     "ProviderWebhookEventModel",
+    "RateLimitBucketModel",
     "RefundModel",
     "TenantModel",
     "TenantScopedMixin",

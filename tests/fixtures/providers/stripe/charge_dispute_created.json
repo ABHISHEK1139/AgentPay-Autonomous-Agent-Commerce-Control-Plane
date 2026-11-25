@@ -1,0 +1,65 @@
+{
+  "id": "evt_sample_dispute_created_01",
+  "object": "event",
+  "api_version": "2024-06-20",
+  "created": 1716982430,
+  "type": "charge.dispute.created",
+  "data": {
+    "object": {
+      "id": "dp_sample_01",
+      "object": "dispute",
+      "amount": 2000,
+      "balance_transactions": [],
+      "charge": "ch_sample_disputed_01",
+      "created": 1716982430,
+      "currency": "usd",
+      "evidence": {
+        "access_activity_log": null,
+        "billing_address": null,
+        "cancellation_policy": null,
+        "customer_communication": null,
+        "customer_email_address": null,
+        "customer_name": null,
+        "customer_purchase_ip": null,
+        "customer_signature": null,
+        "duplicate_charge_documentation": null,
+        "duplicate_charge_explanation": null,
+        "duplicate_charge_id": null,
+        "product_description": null,
+        "receipt": null,
+        "refund_policy": null,
+        "refund_policy_disclosure": null,
+        "refund_refusal_explanation": null,
+        "service_date": null,
+        "service_documentation": null,
+        "shipping_address": null,
+        "shipping_carrier": null,
+        "shipping_date": null,
+        "shipping_documentation": null,
+        "shipping_tracking_number": null,
+        "uncategorized_documentation": null,
+        "uncategorized_file": null
+      },
+      "evidence_details": {
+        "due_by": 1717582430,
+        "has_evidence": false,
+        "past_due": false,
+        "submission_count": 0
+      },
+      "is_charge_refundable": false,
+      "livemode": false,
+      "metadata": {
+        "tenant_id": "tenant_01"
+      },
+      "payment_intent": "pi_sample_disputed_01",
+      "reason": "fraudulent",
+      "status": "needs_response"
+    }
+  },
+  "livemode": false,
+  "pending_webhooks": 1,
+  "request": {
+    "id": null,
+    "idempotency_key": null
+  }
+}

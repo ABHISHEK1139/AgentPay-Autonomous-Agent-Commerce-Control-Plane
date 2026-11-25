@@ -6,6 +6,7 @@ an explicit `tenant_id` partition parameter (§49, §50).
 
 from __future__ import annotations
 
+from datetime import datetime
 from typing import Protocol, runtime_checkable
 
 from agentpay.domain.cart import Cart
@@ -132,4 +133,20 @@ class CartRepository(Protocol):
 
     def mark_active(self, tenant_id: str, cart_id: str) -> bool:
         """Conditionally transition cart status from PROCESSING back to ACTIVE on rollback."""
+        ...
+
+    def claim_for_checkout(
+        self,
+        tenant_id: str,
+        cart_id: str,
+        claim_id: str,
+        now: datetime | None = None,
+    ) -> bool:
+        """Conditionally claim an ACTIVE cart for checkout exclusively (Req 13.3).
+
+        Updates status to PROCESSING, checkout_claim_id to claim_id, and
+        checkout_claimed_at to now.
+        Returns True if the claim was acquired, False if the cart was missing,
+        already checked out, or claimed concurrently by another checkout.
+        """
         ...

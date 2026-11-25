@@ -45,15 +45,30 @@ class SqlAlchemyProviderTransactionMappingRepository(
         provider_transaction_id: str,
         provider_account_id: str | None = None,
     ) -> ProviderTransactionMapping | None:
+        matches = self.find_all_by_provider_transaction(
+            provider, provider_transaction_id, provider_account_id
+        )
+        return matches[0] if matches else None
+
+    def find_all_by_provider_transaction(
+        self,
+        provider: str,
+        provider_transaction_id: str,
+        provider_account_id: str | None = None,
+    ) -> list[ProviderTransactionMapping]:
+        if not provider or not provider.strip():
+            raise ValueError("provider must not be empty")
+        if not provider_transaction_id or not provider_transaction_id.strip():
+            return []
+        clean_tx_id = provider_transaction_id.strip()
         with self._session() as session:
             conditions = [
+                ProviderTransactionMappingModel.provider == provider,
                 or_(
-                    ProviderTransactionMappingModel.provider_payment_id == provider_transaction_id,
-                    ProviderTransactionMappingModel.provider_order_id == provider_transaction_id,
+                    ProviderTransactionMappingModel.provider_payment_id == clean_tx_id,
+                    ProviderTransactionMappingModel.provider_order_id == clean_tx_id,
                 ),
             ]
-            if provider:
-                conditions.append(ProviderTransactionMappingModel.provider == provider)
             if provider_account_id is not None:
                 conditions.append(
                     or_(
@@ -64,10 +79,8 @@ class SqlAlchemyProviderTransactionMappingRepository(
                 )
 
             stmt = select(ProviderTransactionMappingModel).where(*conditions)
-            model = session.scalar(stmt)
-            if model is None:
-                return None
-            return model.to_domain()
+            models = session.scalars(stmt).all()
+            return [m.to_domain() for m in models]
 
     def find_by_attempt_id(
         self,

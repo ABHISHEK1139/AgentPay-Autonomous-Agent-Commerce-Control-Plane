@@ -9,10 +9,12 @@
 > (autonomous self-assessment; **not** an independent audit and **not** a certification —
 > see §5 and `docs/security/standards-matrix.md`)  
 >
-> **Historical report notice:** This report records the 2026-10-11 audit corpus.
+> **Historical report notice:** This report records the historical `2026-10-11` audit corpus
+> (`705/705`, `CycloneDX 1.5`, pre-G1 in-process emergency pause and generic webhook behavior).
 > It is not the current release-gate result; see
-> [`docs/engineering/current-state.md`](../engineering/current-state.md) for the
-> 2026-10-16 verification refresh.
+> [`docs/engineering/current-state.md`](../engineering/current-state.md) and
+> [`docs/engineering/gap-closure-report.md`](../engineering/gap-closure-report.md) for the
+> `2026-11-25` Milestone M2d verification state.
 
 ---
 

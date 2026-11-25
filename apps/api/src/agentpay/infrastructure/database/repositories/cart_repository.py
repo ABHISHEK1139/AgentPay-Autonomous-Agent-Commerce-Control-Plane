@@ -6,11 +6,16 @@ from datetime import UTC, datetime
 
 from sqlalchemy import select, update
 from sqlalchemy.engine import CursorResult
+from sqlalchemy.exc import OperationalError
 from sqlalchemy.orm import Session, sessionmaker
 
 from agentpay.application.ports.commerce_port import CartRepository
 from agentpay.domain.cart import Cart, CartStatus
-from agentpay.domain.errors import CrossTenantAccessError
+from agentpay.domain.errors import (
+    CrossTenantAccessError,
+    DependencyUnavailableError,
+    InvalidCommerceError,
+)
 from agentpay.infrastructure.database.models.cart import CartItemModel, CartModel
 from agentpay.infrastructure.database.repositories.base import BaseSqlAlchemyRepository
 
@@ -47,6 +52,13 @@ class SqlAlchemyCartRepository(BaseSqlAlchemyRepository, CartRepository):
             if existing is None:
                 session.add(CartModel.from_domain(cart))
             else:
+                if (
+                    existing.status in (CartStatus.PROCESSING.value, CartStatus.CHECKED_OUT.value)
+                    and cart.status == CartStatus.ACTIVE
+                ):
+                    raise InvalidCommerceError(
+                        f"Cannot overwrite cart '{cart.cart_id}' in state '{existing.status}' with ACTIVE state"
+                    )
                 existing.principal_id = cart.principal_id
                 existing.agent_id = cart.agent_id
                 existing.merchant_id = cart.merchant_id
@@ -118,3 +130,34 @@ class SqlAlchemyCartRepository(BaseSqlAlchemyRepository, CartRepository):
             session.commit()
             rowcount = result.rowcount if isinstance(result, CursorResult) else 0
             return rowcount > 0
+
+    def claim_for_checkout(
+        self,
+        tenant_id: str,
+        cart_id: str,
+        claim_id: str,
+        now: datetime | None = None,
+    ) -> bool:
+        now_dt = now or datetime.now(UTC)
+        try:
+            with self._session() as session:
+                stmt = (
+                    update(CartModel)
+                    .where(
+                        CartModel.tenant_id == tenant_id,
+                        CartModel.cart_id == cart_id,
+                        CartModel.status == CartStatus.ACTIVE.value,
+                    )
+                    .values(
+                        status=CartStatus.PROCESSING.value,
+                        checkout_claim_id=claim_id,
+                        checkout_claimed_at=now_dt,
+                        updated_at=now_dt,
+                    )
+                )
+                result = session.execute(stmt)
+                session.commit()
+                rowcount = result.rowcount if isinstance(result, CursorResult) else 0
+                return rowcount > 0
+        except OperationalError as err:
+            raise DependencyUnavailableError("Cart store is currently unavailable") from err

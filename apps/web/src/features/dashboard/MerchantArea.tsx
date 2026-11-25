@@ -27,10 +27,10 @@ export const MerchantArea: React.FC = () => {
 
         <Card title="Agent Protocol Support" subtitle="Supported Inbound Formats">
           <div className="text-sm font-bold text-slate-800 mt-2 flex flex-wrap gap-1.5">
-            <Badge variant="info">ACP 1.0</Badge>
-            <Badge variant="info">AP2 1.0</Badge>
-            <Badge variant="info">UAP 1.0</Badge>
-            <Badge variant="info">x402</Badge>
+            <Badge variant="info">ACP 2026-04-17</Badge>
+            <Badge variant="info">AP2 v0.2</Badge>
+            <Badge variant="info">x402 v2</Badge>
+            <Badge variant="info">UAP (experimental)</Badge>
           </div>
           <span className="text-xs text-slate-500 mt-2 block">All mapped to canonical ActionRequest</span>
         </Card>

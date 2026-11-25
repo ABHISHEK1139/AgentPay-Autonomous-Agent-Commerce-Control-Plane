@@ -29,6 +29,7 @@ from agentpay.domain.payments import (
     OrderStatus,
     PaymentAttempt,
     PaymentStatus,
+    ProviderTransactionMapping,
 )
 
 
@@ -69,6 +70,17 @@ def _seed_test_env(
     )
     assert orch._order_repo is not None
     orch._order_repo.save(tenant_id, order)
+
+    if app.provider_mapping_repo is not None:
+        app.provider_mapping_repo.save(
+            ProviderTransactionMapping(
+                mapping_id=f"map_{attempt.attempt_id}",
+                tenant_id=tenant_id,
+                attempt_id=attempt.attempt_id,
+                provider="generic",
+                provider_payment_id=attempt.attempt_id,
+            )
+        )
 
     return (
         app,
@@ -183,6 +195,8 @@ def test_challenger_probe_3_expired_timestamps() -> None:
         "event_id": "evt_valid_boundary",
         "event_type": "payment.captured",
         "attempt_id": "att_test_challenger_01",
+        "currency": "INR",
+        "amount_minor": 129900,
     }
     resp_fresh = client.post_webhook("payment.captured", payload_valid, timestamp=now_epoch - 295)
     assert resp_fresh.status_code == 200
@@ -198,6 +212,8 @@ def test_challenger_probe_4_future_timestamps() -> None:
             "event_id": f"evt_future_{delta_sec}",
             "event_type": "payment.captured",
             "attempt_id": "att_test_challenger_01",
+            "currency": "INR",
+            "amount_minor": 129900,
         }
         resp = client.post_webhook("payment.captured", payload, timestamp=now_epoch + delta_sec)
         assert resp.status_code == 401
@@ -208,6 +224,8 @@ def test_challenger_probe_4_future_timestamps() -> None:
         "event_id": "evt_skew_tolerated",
         "event_type": "payment.captured",
         "attempt_id": "att_test_challenger_01",
+        "currency": "INR",
+        "amount_minor": 129900,
     }
     resp_skew = client.post_webhook("payment.captured", payload_skew, timestamp=now_epoch + 10)
     assert resp_skew.status_code == 200
@@ -221,24 +239,26 @@ def test_challenger_probe_5_replay_defense_and_concurrency() -> None:
         "event_id": "evt_replay_challenger_99",
         "event_type": "payment.captured",
         "attempt_id": "att_test_challenger_01",
-        "provider_payment_id": "prov_cap_99",
+        "currency": "INR",
+        "amount_minor": 129900,
     }
 
     # Initial delivery succeeds
     resp1 = client.post_webhook("payment.captured", payload)
     assert resp1.status_code == 200
 
-    # Sequential duplicate delivery returns HTTP 409
+    # Sequential duplicate delivery returns HTTP 200 DUPLICATE (ADR-0008)
     resp2 = client.post_webhook("payment.captured", payload)
-    assert resp2.status_code == 409
-    assert resp2.body["error"]["code"] == "WEBHOOK_REPLAY_DETECTED"
+    assert resp2.status_code == 200
+    assert resp2.body["status"] == "DUPLICATE"
+    assert resp2.body["previous_status"] == "PROCESSED"
 
-    # Altered payload with same event_id also returns HTTP 409
+    # Altered payload with same event_id also returns HTTP 200 DUPLICATE
     altered = dict(payload)
     altered["provider_payment_id"] = "prov_hijack_123"
     resp3 = client.post_webhook("payment.captured", altered)
-    assert resp3.status_code == 409
-    assert resp3.body["error"]["code"] == "WEBHOOK_REPLAY_DETECTED"
+    assert resp3.status_code == 200
+    assert resp3.body["status"] == "DUPLICATE"
 
     # Concurrent 20-thread race condition
     _app_c, client_c, _ = _seed_test_env()
@@ -246,6 +266,8 @@ def test_challenger_probe_5_replay_defense_and_concurrency() -> None:
         "event_id": "evt_race_challenger_20",
         "event_type": "payment.captured",
         "attempt_id": "att_test_challenger_01",
+        "currency": "INR",
+        "amount_minor": 129900,
     }
 
     def _send_concurrent() -> tuple[int, str]:
@@ -257,28 +279,33 @@ def test_challenger_probe_5_replay_defense_and_concurrency() -> None:
         futures = [executor.submit(_send_concurrent) for _ in range(20)]
         results = [f.result() for f in concurrent.futures.as_completed(futures)]
 
-    status_200_count = sum(1 for status, _ in results if status == 200)
-    status_409_count = sum(
-        1 for status, code in results if status == 409 and code == "WEBHOOK_REPLAY_DETECTED"
+    status_200_count = sum(1 for status, code in results if status == 200 and code == "PROCESSED")
+    status_replay_count = sum(
+        1
+        for status, code in results
+        if (status == 409 and code == "WEBHOOK_IN_PROGRESS")
+        or (status == 200 and code == "DUPLICATE")
     )
     assert status_200_count == 1
-    assert status_409_count == 19
+    assert status_200_count + status_replay_count == 20
 
 
 def test_challenger_probe_6_cross_tenant_isolation_fails_closed() -> None:
-    """Probe 6: Cross-tenant payment access fails closed with HTTP 400 INVALID_PAYMENT."""
+    """Probe 6: Cross-tenant payment access fails closed with HTTP 202 QUARANTINED (ADR-0008, F-03)."""
     _, client, env = _seed_test_env("tenant_01")
 
     payload = {
         "event_id": "evt_cross_probe",
         "event_type": "payment.captured",
         "attempt_id": "att_test_challenger_01",
+        "currency": "INR",
+        "amount_minor": 129900,
     }
 
     # Cross-tenant attempt via header
     resp = client.post_webhook("payment.captured", payload, tenant_id="tenant_02")
-    assert resp.status_code == 400
-    assert resp.body["error"]["code"] == "INVALID_PAYMENT"
+    assert resp.status_code == 202
+    assert resp.body["status"] == "QUARANTINED"
 
     # Verify tenant_01 payment attempt remains unmutated
     attempt = env["payment_repo"].get("tenant_01", "att_test_challenger_01")
@@ -303,6 +330,8 @@ def test_challenger_probe_7_saga_compensation_and_audit() -> None:
             "event_type": "payment.failed",
             "attempt_id": "att_test_challenger_01",
             "reason": "Insufficient funds simulation",
+            "currency": "INR",
+            "amount_minor": 129900,
         },
     )
     assert resp.status_code == 200

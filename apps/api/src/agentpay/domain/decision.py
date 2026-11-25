@@ -10,6 +10,7 @@ from __future__ import annotations
 
 from dataclasses import dataclass, field
 from enum import StrEnum
+from typing import Any
 
 from agentpay.domain.errors import InvalidDecisionError
 from agentpay.domain.money import Money
@@ -70,6 +71,12 @@ class DecisionContext:
     amount: Money | None = None
     merchant_id: str | None = None
     category: str | None = None
+    product_title: str | None = None
+    product_description: str | None = None
+    merchant_name: str | None = None
+    user_prompt: str | None = None
+    protocol_text: str | None = None
+    metadata: dict[str, Any] | None = None
 
     def __post_init__(self) -> None:
         strings: tuple[tuple[str, object], ...] = (
@@ -100,8 +107,12 @@ class Decision:
     prompt_version: str | None = None
     tool_policy_version: str | None = None
     policy_version: str | None = None
+    fallback: bool = False
 
     def __post_init__(self) -> None:
+        if self.fallback and self.recommendation == DecisionRecommendation.ALLOW:
+            raise InvalidDecisionError("fallback decision cannot have ALLOW recommendation")
+
         strings: tuple[tuple[str, object], ...] = (
             ("decision_id", self.decision_id),
             ("model_provider", self.model_provider),

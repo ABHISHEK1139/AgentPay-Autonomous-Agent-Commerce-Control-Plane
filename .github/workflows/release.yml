@@ -1,0 +1,99 @@
+name: release
+
+on:
+  push:
+    tags:
+      - "v*"
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: "Release tag (e.g. v0.1.0)"
+        required: false
+        default: ""
+
+permissions:
+  contents: write
+  id-token: write
+
+jobs:
+  release:
+    name: build, test, sbom, provenance, and publish release
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Install uv
+        uses: astral-sh/setup-uv@v5
+        with:
+          enable-cache: true
+
+      - name: Set up Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+
+      - name: Install locked dependencies
+        run: uv sync --frozen
+
+      - name: Run verification gates
+        run: |
+          uv run ruff format --check .
+          uv run ruff check .
+          uv run mypy
+
+      - name: Run test suite with JUnit report
+        run: |
+          mkdir -p dist/reports
+          uv run pytest --junitxml=dist/reports/junit.xml
+
+      - name: Run Web UI tests & build Web UI
+        run: |
+          cd apps/web
+          npm ci
+          cd ../..
+          node --test tests/web.test.mjs
+          cd apps/web
+          npm run build
+
+      - name: Build Python packages (wheel and sdist)
+        run: |
+          mkdir -p dist/release
+          uv build --out-dir dist/release
+
+      - name: Generate CycloneDX 1.7 SBOM & SLSA 1.2 Provenance
+        run: |
+          uv run python scripts/generate_sbom.py --output-dir dist/release --verify
+
+      - name: Compute SHA-256 checksums
+        run: |
+          cd dist/release
+          sha256sum * > SHA256SUMS.txt
+          cat SHA256SUMS.txt
+
+      - name: Upload Test Report Artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: junit-test-report
+          path: dist/reports/junit.xml
+          retention-days: 14
+
+      - name: Upload Release Bundle Artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: release-bundle
+          path: dist/release/
+          retention-days: 30
+
+      - name: Publish GitHub Release
+        uses: softprops/action-gh-release@v2
+        with:
+          files: |
+            dist/release/*
+          generate_release_notes: true
+          draft: false
+          prerelease: false

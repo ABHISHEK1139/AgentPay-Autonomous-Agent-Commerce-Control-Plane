@@ -11,6 +11,7 @@ Implements the DecisionEngine port, wrapping advisory models with:
 from __future__ import annotations
 
 import concurrent.futures
+import hashlib
 import re
 import threading
 import uuid
@@ -397,6 +398,9 @@ class ModelGateway(DecisionEngine):
         self._prompt_version = prompt_version
         self._tool_policy_version = tool_policy_version
         self._policy_version = policy_version
+        self._executor = concurrent.futures.ThreadPoolExecutor(
+            max_workers=4, thread_name_prefix="model_gateway_worker"
+        )
 
     def _get_circuit_breaker(self, tenant_id: str) -> CircuitBreaker:
         """Retrieves or creates a tenant-isolated CircuitBreaker (§23, §103)."""
@@ -425,17 +429,34 @@ class ModelGateway(DecisionEngine):
     def budget_tracker(self) -> TokenBudgetTracker | None:
         return self._budget_tracker
 
-    def _detect_prompt_injection(self, context: DecisionContext) -> str | None:
-        """Scans contextual text inputs for prompt injection signatures (§25)."""
-        texts_to_scan = [
-            context.category or "",
-            context.merchant_id or "",
+    def _detect_prompt_injection(self, context: DecisionContext) -> tuple[str, str, str] | None:
+        """Scans contextual text inputs for prompt injection signatures (§25, F-25).
+
+        Returns (field_name, pattern_id, match_hash) or None.
+        """
+        candidate_fields: list[tuple[str, str | None]] = [
+            ("category", context.category),
+            ("merchant_id", context.merchant_id),
+            ("product_title", getattr(context, "product_title", None)),
+            ("product_description", getattr(context, "product_description", None)),
+            ("merchant_name", getattr(context, "merchant_name", None)),
+            ("user_prompt", getattr(context, "user_prompt", None)),
+            ("protocol_text", getattr(context, "protocol_text", None)),
         ]
-        combined = " ".join(texts_to_scan)
-        for pattern in self.PROMPT_INJECTION_PATTERNS:
-            match = pattern.search(combined)
-            if match:
-                return match.group(0)
+        if hasattr(context, "metadata") and isinstance(context.metadata, dict):
+            for mk, mv in context.metadata.items():
+                if isinstance(mv, str):
+                    candidate_fields.append((f"metadata.{mk}", mv))
+
+        for field_name, text in candidate_fields:
+            if not text:
+                continue
+            for idx, pattern in enumerate(self.PROMPT_INJECTION_PATTERNS, start=1):
+                match = pattern.search(text)
+                if match:
+                    pattern_id = f"PI-{idx:03d}"
+                    match_hash = hashlib.sha256(match.group(0).encode("utf-8")).hexdigest()[:12]
+                    return field_name, pattern_id, match_hash
         return None
 
     def _create_fallback_decision(
@@ -462,13 +483,15 @@ class ModelGateway(DecisionEngine):
             prompt_version=self._prompt_version,
             tool_policy_version=self._tool_policy_version,
             policy_version=self._policy_version,
+            fallback=True,
         )
 
     def evaluate(self, context: DecisionContext) -> Decision:
         """Evaluates advisory risk for an ActionRequest context (§28)."""
         # 1. Pre-flight: Prompt Injection Scanner (§25)
-        injection_match = self._detect_prompt_injection(context)
-        if injection_match is not None:
+        injection_info = self._detect_prompt_injection(context)
+        if injection_info is not None:
+            field_name, pattern_id, match_hash = injection_info
             return Decision(
                 decision_id=f"dec_guard_{uuid.uuid4().hex[:16]}",
                 recommendation=DecisionRecommendation.DENY,
@@ -477,7 +500,7 @@ class ModelGateway(DecisionEngine):
                 factors=(
                     DecisionFactor(
                         code="PROMPT_INJECTION_DETECTED",
-                        description=f"Prompt injection pattern detected: '{injection_match}'",
+                        description=f"Prompt injection signature detected in field '{field_name}' ({pattern_id}, sha256:{match_hash})",
                         weight=1.0,
                     ),
                 ),
@@ -516,10 +539,10 @@ class ModelGateway(DecisionEngine):
 
         # 4. Invocate downstream model with timeout and circuit breaker protection
         try:
-            with concurrent.futures.ThreadPoolExecutor(max_workers=1) as executor:
-                future = executor.submit(cb.call, self._provider.evaluate, context)
-                decision = future.result(timeout=self._timeout_seconds)
+            future = self._executor.submit(cb.call, self._provider.evaluate, context)
+            decision = future.result(timeout=self._timeout_seconds)
         except concurrent.futures.TimeoutError:
+            future.cancel()
             cb.trip(reason=f"Model timeout exceeded ({self._timeout_seconds}s)")
             if reserved and self._budget_tracker is not None:
                 self._budget_tracker.release(

@@ -1,0 +1,10 @@
+{
+  "provider": "stripe",
+  "api_version": "2024-06-20",
+  "raw_event_type": "payment_intent.succeeded",
+  "canonical_event_type": "payment.captured",
+  "amount_minor": 2000,
+  "currency": "USD",
+  "provider_payment_id": "pi_sample_succeeded_01",
+  "provider_order_id": null
+}

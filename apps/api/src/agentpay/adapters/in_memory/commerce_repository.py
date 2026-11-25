@@ -7,6 +7,7 @@ All methods strictly enforce the tenant boundary.
 from __future__ import annotations
 
 import threading
+from datetime import UTC, datetime
 
 from agentpay.adapters.in_memory.identity_repository import format_tenant_cache_key
 from agentpay.application.ports.commerce_port import (
@@ -212,6 +213,15 @@ class InMemoryCartRepository(CartRepository):
             )
         with self._lock:
             tenant_store = self._carts.setdefault(tenant_id, {})
+            existing = tenant_store.get(cart.cart_id)
+            if (
+                existing is not None
+                and existing.status in (CartStatus.PROCESSING, CartStatus.CHECKED_OUT)
+                and cart.status == CartStatus.ACTIVE
+            ):
+                raise InvalidCommerceError(
+                    f"Cannot overwrite cart '{cart.cart_id}' in state '{existing.status.value}' with ACTIVE state"
+                )
             tenant_store[cart.cart_id] = cart
 
     def list_for_principal(self, tenant_id: str, principal_id: str) -> list[Cart]:
@@ -233,4 +243,21 @@ class InMemoryCartRepository(CartRepository):
             if cart is None or cart.status is not CartStatus.PROCESSING:
                 return False
             self._carts[tenant_id][cart_id] = cart.mark_active()
+            return True
+
+    def claim_for_checkout(
+        self,
+        tenant_id: str,
+        cart_id: str,
+        claim_id: str,
+        now: datetime | None = None,
+    ) -> bool:
+        with self._lock:
+            cart = self._carts.get(tenant_id, {}).get(cart_id)
+            if cart is None or cart.status is not CartStatus.ACTIVE:
+                return False
+            now_dt = now or datetime.now(UTC)
+            self._carts[tenant_id][cart_id] = cart.mark_processing(
+                claim_id=claim_id, claimed_at=now_dt
+            )
             return True

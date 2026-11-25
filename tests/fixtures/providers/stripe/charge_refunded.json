@@ -1,0 +1,82 @@
+{
+  "id": "evt_sample_ch_refunded_01",
+  "object": "event",
+  "api_version": "2024-06-20",
+  "created": 1716982420,
+  "type": "charge.refunded",
+  "data": {
+    "object": {
+      "id": "ch_sample_refunded_01",
+      "object": "charge",
+      "amount": 2000,
+      "amount_captured": 2000,
+      "amount_refunded": 2000,
+      "application": null,
+      "application_fee": null,
+      "application_fee_amount": null,
+      "balance_transaction": "txn_sample_01",
+      "captured": true,
+      "created": 1716982400,
+      "currency": "usd",
+      "customer": null,
+      "description": "AgentPay charge refund",
+      "disputed": false,
+      "failure_balance_transaction": null,
+      "failure_code": null,
+      "failure_message": null,
+      "fraud_details": {},
+      "invoice": null,
+      "livemode": false,
+      "metadata": {
+        "tenant_id": "tenant_01"
+      },
+      "on_behalf_of": null,
+      "paid": true,
+      "payment_intent": "pi_sample_succeeded_01",
+      "payment_method": "pm_sample_card_01",
+      "receipt_email": null,
+      "receipt_number": null,
+      "receipt_url": null,
+      "refunded": true,
+      "refunds": {
+        "object": "list",
+        "data": [
+          {
+            "id": "re_sample_01",
+            "object": "refund",
+            "amount": 2000,
+            "balance_transaction": "txn_sample_refund_01",
+            "charge": "ch_sample_refunded_01",
+            "created": 1716982420,
+            "currency": "usd",
+            "metadata": {},
+            "payment_intent": "pi_sample_succeeded_01",
+            "reason": "requested_by_customer",
+            "receipt_number": null,
+            "source_transfer_reversal": null,
+            "status": "succeeded",
+            "transfer_reversal": null
+          }
+        ],
+        "has_more": false,
+        "total_count": 1,
+        "url": "/v1/charges/ch_sample_refunded_01/refunds"
+      },
+      "review": null,
+      "shipping": null,
+      "source": null,
+      "source_transfer": null,
+      "statement_descriptor": null,
+      "statement_descriptor_suffix": null,
+      "status": "succeeded",
+      "transfer_data": null,
+      "transfer_group": null
+    }
+  },
+  "livemode": false,
+  "pending_webhooks": 1,
+  "request": {
+    "id": "req_sample_03",
+    "idempotency_key": "idem_sample_03"
+  }
+}

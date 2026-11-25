@@ -158,7 +158,7 @@ def test_alembic_current_and_heads_inspection() -> None:
 
     script = ScriptDirectory.from_config(config)
     heads = script.get_heads()
-    assert heads == ["0007_order_cancellation_reason"]
+    assert heads == ["0009_shared_state_proto_sessions"]
 
     rev1 = script.get_revision("0001_initial_schema")
     assert rev1 is not None
@@ -193,6 +193,16 @@ def test_alembic_current_and_heads_inspection() -> None:
     assert rev7 is not None
     assert rev7.doc == "add_order_cancellation_reason"
     assert rev7.down_revision == "0006_add_approval_agent_id"
+
+    rev8 = script.get_revision("0008_webhook_replay_identity")
+    assert rev8 is not None
+    assert rev8.doc == "webhook_replay_identity"
+    assert rev8.down_revision == "0007_order_cancellation_reason"
+
+    rev9 = script.get_revision("0009_shared_state_proto_sessions")
+    assert rev9 is not None
+    assert rev9.doc == "shared_state_and_protocol_sessions"
+    assert rev9.down_revision == "0008_webhook_replay_identity"
 
 
 def test_revision_ids_fit_postgres_version_column() -> None:

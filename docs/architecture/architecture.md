@@ -40,7 +40,7 @@ The architecture follows a strict **modular monolith** with clean hexagonal boun
 ### 1.1 Dependency Direction
 Dependency direction is strictly inward:
 - **`agentpay.domain`** contains business rules and invariants. It imports zero frameworks, zero ORMs, zero HTTP clients, and zero payment/AI SDKs.
-- **Enforcement (§10)**: `apps/api/tests/unit/test_architecture_boundaries.py` walks the AST of every domain module and fails if any forbidden import is introduced (`FORBIDDEN_IN_DOMAIN`). 7 tests enforce this boundary.
+- **Enforcement (§10)**: `apps/api/tests/unit/test_architecture_boundaries.py` walks the AST of every domain and application module and fails if any forbidden import is introduced (`FORBIDDEN_IN_DOMAIN`). 15 tests enforce this boundary.
 - **Application Layer**: Coordinates domain workflows (`execute_purchase`, `execute_approved_purchase`, `grant_approval`).
 - **Protocol Adapters**: Translate external agent protocols (ACP, AP2, UAP, x402) into the canonical `ActionRequest` without leaking external protocol constructs into the domain core.
 - **Infrastructure Layer**: Implements domain repository interfaces and external service ports.
@@ -90,10 +90,11 @@ Built as an interactive, inspectable operator dashboard:
 
 ## 5. Deliberately Deferred & Operational Seams
 
-The following components are designed, implemented, and verified with in-memory or SQLite adapters, ready for production deployment:
-- **Relational Persistence & Migrations**: SQLAlchemy 2.0 models and tenant-partitioned repositories are implemented (`infrastructure/database/`), verified against in-memory SQLite, and managed via Alembic migrations (`0001` through `0007`). Production deployment targets PostgreSQL with WAL archiving (ADR-0001).
-- **Distributed Cache & State**: Emergency pause and webhook deduplication persist to SQLite/PostgreSQL; in-process threading primitives provide fast-path caching.
-- **Payment Sandboxes (§151)**: Payment processing operates against real sandbox (`RazorpaySandboxProvider`) or mock adapters with the complete state machine and saga compensation lifecycle. Live-money processing is strictly disabled.
+The following components are designed, implemented, and verified with in-memory or SQLite/PostgreSQL adapters (`ADR-0011`, `ADR-0012`, `ADR-0018`):
+- **Relational Persistence & Migrations**: SQLAlchemy 2.0 models and tenant-partitioned repositories are implemented (`infrastructure/database/`), verified against in-memory/file-backed SQLite and Alembic migrations (`0001_initial_schema` through `0009_shared_state_and_protocol_sessions`). Production deployment targets PostgreSQL with WAL archiving (`ADR-0001`, `ADR-0011`).
+- **Distributed Shared State**: Rate limits (`SqlAlchemyRateLimiter`), emergency pause (`SqlAlchemyEmergencyPauseRepository` with TTL cache), atomic cart checkout claims (`claim_for_checkout`), DPoP replay (`dpop_proof_jtis`), and webhook deduplication (`provider_webhook_events` + `BoundedRecentKeys`) persist to SQLite/PostgreSQL.
+- **Payment Sandboxes & Decision Engine (§151)**: Payment processing operates against `RazorpaySandboxProvider`, `StripeTestModeProvider`, or `MockPaymentProvider` with the complete state machine and saga compensation lifecycle, paired with `JEVDecisionEngine` / `MockDecisionEngine` below the deterministic policy boundary. Live-money processing is strictly disabled (`ESC-03`).
+- **Production ASGI Serving**: `AsgiServingApp` (`agentpay.api.serving:asgi_app`) provides bounded concurrency, body read deadlines, thread offloading, graceful lifespan drain, and `ReadinessService` (`/api/v1/ready`, `/ready`).
 
 ---
 

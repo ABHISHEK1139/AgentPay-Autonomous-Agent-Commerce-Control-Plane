@@ -287,6 +287,6 @@ Every agent status transition emits an immutable audit event in the SHA-256 hash
 ---
 
 ## 9. Related References & Runbooks
-- [02-emergency-kill-switch-runbook.md](file:///docs/runbooks/02-emergency-kill-switch-runbook.md) — Cluster-wide emergency pause procedures.
-- [08-key-rotation-and-credential-revocation-runbook.md](file:///docs/runbooks/08-key-rotation-and-credential-revocation-runbook.md) — Credential rotation and invalidation.
-- [docs/operations/incident-runbook.md](file:///docs/operations/incident-runbook.md) — General incident command framework.
+- [02-emergency-kill-switch-runbook.md](02-emergency-kill-switch-runbook.md) — Cluster-wide emergency pause procedures.
+- [08-key-rotation-and-credential-revocation-runbook.md](08-key-rotation-and-credential-revocation-runbook.md) — Credential rotation and invalidation.
+- [docs/operations/incident-runbook.md](../operations/incident-runbook.md) — General incident command framework.

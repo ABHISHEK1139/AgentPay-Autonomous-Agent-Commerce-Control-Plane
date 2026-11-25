@@ -33,6 +33,7 @@ from agentpay.domain.decision import (
 from agentpay.security.ssrf import (
     SSRFConfig,
     ValidatedTarget,
+    inject_traceparent_header,
     open_pinned_connection,
     validate_outbound_url,
 )
@@ -170,8 +171,9 @@ class OpenAiCompatibleModelProvider(ModelProvider):
             headers.update(self.extra_headers)
         if self.api_key:
             headers["Authorization"] = f"Bearer {self.api_key}"
+        headers = inject_traceparent_header(headers)
 
-        req = urllib.request.Request(
+        req = urllib.request.Request(  # noqa: S310
             endpoint_url,
             data=req_body,
             headers=headers,
@@ -232,7 +234,7 @@ class OpenAiCompatibleModelProvider(ModelProvider):
                         description=f"Upstream AI provider error (HTTP {status_code}): {safe_err[:200]}",
                     )
             else:
-                with urllib.request.urlopen(req, timeout=self.timeout_seconds) as resp:
+                with urllib.request.urlopen(req, timeout=self.timeout_seconds) as resp:  # noqa: S310
                     status_code = getattr(resp, "status", 200)
                     resp_bytes = resp.read()
 
@@ -421,6 +423,7 @@ class OpenAiCompatibleModelProvider(ModelProvider):
             prompt_version="prompt-commerce-v1",
             tool_policy_version="tool-policy-v1",
             policy_version="spending-policy-v1",
+            fallback=True,
         )
 
 

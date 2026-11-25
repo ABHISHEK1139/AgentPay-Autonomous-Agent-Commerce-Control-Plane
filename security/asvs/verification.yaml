@@ -1,7 +1,7 @@
-# OWASP ASVS v4.0.3 Verification Index (§53)
-asvs_version: "4.0.3"
+# OWASP ASVS 5.0.0 Verification Index (§53)
+asvs_version: "5.0.0"
 target_level: "L2/L3"
-verified_date: "2026-10-10"
+verified_date: "2026-11-25"
 verification_environment: "Local hermetic test harness (Windows PowerShell, Python 3.12.10, pytest 9.1.1)"
 
 chapters:
@@ -12,14 +12,20 @@ chapters:
     tests:
       - "apps/api/tests/unit/test_architecture_boundaries.py"
       - "apps/api/tests/unit/test_adversarial_threat_harness.py"
+      - "apps/api/tests/unit/test_database_migrations.py"
+      - "apps/api/tests/unit/test_database_persistence.py"
 
   - id: "V2"
     name: "Authentication Verification"
     status: "VERIFIED"
-    level: "L2"
+    level: "L3"
     tests:
       - "apps/api/tests/unit/test_api_auth.py"
       - "apps/api/tests/unit/test_identity.py"
+      - "apps/api/tests/unit/properties/test_property_13_token_validation.py"
+      - "apps/api/tests/unit/properties/test_property_14_dpop_proofs.py"
+      - "apps/api/tests/unit/properties/test_property_15_agent_token_lifetime.py"
+      - "apps/api/tests/unit/test_token_auth_integration.py"
 
   - id: "V3"
     name: "Session Management"
@@ -28,6 +34,7 @@ chapters:
     tests:
       - "apps/api/tests/unit/test_approval.py"
       - "apps/api/tests/unit/test_concurrency_stress_challenger.py"
+      - "apps/api/tests/unit/properties/test_property_23_acp_idempotency.py"
 
   - id: "V4"
     name: "Access Control Verification"
@@ -37,6 +44,8 @@ chapters:
       - "apps/api/tests/unit/test_api_auth.py"
       - "apps/api/tests/unit/test_tool_registry.py"
       - "apps/api/tests/unit/test_adversarial_threat_harness.py"
+      - "apps/api/tests/unit/properties/test_property_09_client_ip_resolution.py"
+      - "apps/api/tests/unit/properties/test_property_16_identity_claims.py"
 
   - id: "V5"
     name: "Validation, Sanitization and Encoding"
@@ -44,7 +53,9 @@ chapters:
     level: "L3"
     tests:
       - "apps/api/tests/unit/test_money.py"
-      - "apps/api/tests/unit/test_adversarial_threat_harness.py"
+      - "apps/api/tests/data/test_iso4217_registry.py"
+      - "apps/api/tests/unit/properties/test_property_30_money_decimal.py"
+      - "apps/api/tests/data/test_injection_corpus.py"
 
   - id: "V6"
     name: "Stored Cryptography Verification"
@@ -52,6 +63,7 @@ chapters:
     level: "L3"
     tests:
       - "apps/api/tests/unit/test_cryptographic_tamper_challenger.py"
+      - "apps/api/tests/unit/test_audit.py"
       - "scripts/verify_audit_chain.py"
 
   - id: "V7"
@@ -61,6 +73,9 @@ chapters:
     tests:
       - "apps/api/tests/unit/test_audit.py"
       - "apps/api/tests/unit/test_api.py"
+      - "apps/api/tests/unit/properties/test_property_12_traceparent_parsing.py"
+      - "apps/api/tests/unit/properties/test_property_20_json_log_records.py"
+      - "apps/api/tests/unit/properties/test_property_21_redaction.py"
 
   - id: "V8"
     name: "Data Protection Verification"
@@ -68,12 +83,16 @@ chapters:
     level: "L2"
     tests:
       - "apps/api/tests/unit/test_identity.py"
+      - "apps/api/tests/unit/test_payments.py"
+      - "apps/api/tests/data/test_fixture_scan.py"
 
   - id: "V9"
     name: "Communication Security Verification"
-    status: "IMPLEMENTED"
+    status: "VERIFIED"
     level: "L2"
     tests:
+      - "apps/api/tests/unit/test_ssrf.py"
+      - "apps/api/tests/integration/test_observability_export.py"
       - "apps/api/tests/unit/test_protocol_adversarial_challenger.py"
 
   - id: "V10"
@@ -91,6 +110,9 @@ chapters:
       - "apps/api/tests/unit/test_policy.py"
       - "apps/api/tests/unit/test_approval.py"
       - "apps/api/tests/unit/test_purchase_flow.py"
+      - "apps/api/tests/unit/test_reconciliation.py"
+      - "apps/api/tests/unit/test_stripe_test_mode_provider.py"
+      - "apps/api/tests/contract/test_payment_provider_contract.py"
 
   - id: "V12"
     name: "File and Resources Verification"
@@ -99,19 +121,56 @@ chapters:
     tests:
       - "apps/api/tests/unit/test_tool_registry.py"
       - "apps/api/tests/unit/test_adversarial_threat_harness.py"
+      - "apps/api/tests/unit/properties/test_property_25_x402_v2_codec.py"
 
   - id: "V13"
     name: "API and Web Service Verification"
     status: "VERIFIED"
-    level: "L2"
+    level: "L3"
     tests:
       - "apps/api/tests/unit/test_api.py"
-      - "apps/api/tests/unit/test_adversarial_threat_harness.py"
+      - "apps/api/tests/contract/test_openapi_contract.py"
+      - "apps/api/tests/unit/test_sqlalchemy_rate_limiter_remediation.py"
+      - "apps/api/tests/unit/properties/test_property_11_response_conformance.py"
 
   - id: "V14"
     name: "Configuration Verification"
     status: "VERIFIED"
     level: "L2"
     tests:
-      - "apps/api/tests/unit/test_protocol_adapters.py"
-      - "apps/api/tests/unit/test_release_hardening_e2e.py"
+      - "apps/api/tests/unit/test_production_serving.py"
+      - "apps/api/tests/unit/test_secrets.py"
+      - "apps/api/tests/unit/test_app_config.py"
+      - "apps/api/tests/unit/properties/test_property_08_config_validation.py"
+      - "apps/api/tests/unit/properties/test_property_38_live_credential_guard.py"
+
+  - id: "V15"
+    name: "Build, Pipeline and Supply Chain Security"
+    status: "VERIFIED"
+    level: "L2"
+    tests:
+      - "scripts/generate_sbom.py"
+      - "apps/api/tests/unit/test_sbom.py"
+      - "apps/api/tests/unit/test_m10_supply_chain.py"
+
+  - id: "V16"
+    name: "Automated Agent and AI Security Verification"
+    status: "VERIFIED"
+    level: "L3"
+    tests:
+      - "apps/api/tests/unit/test_model_gateway.py"
+      - "apps/api/tests/data/test_injection_corpus.py"
+      - "apps/api/tests/contract/test_decision_engine_contract.py"
+      - "apps/api/tests/unit/properties/test_property_01_advisory_combination.py"
+      - "apps/api/tests/unit/properties/test_property_37_audit_no_injected_text.py"
+
+  - id: "V17"
+    name: "Operational Resiliency & Incident Response"
+    status: "VERIFIED"
+    level: "L3"
+    tests:
+      - "apps/api/tests/unit/test_m8_concurrency_saga.py"
+      - "apps/api/tests/unit/regressions/test_f22_pause_resume_not_propagated.py"
+      - "apps/api/tests/integration/test_emergency_pause_ttl.py"
+      - "apps/api/tests/unit/test_shared_store_outage.py"
+      - "apps/api/tests/unit/test_resilience.py"

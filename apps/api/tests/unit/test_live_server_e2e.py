@@ -305,9 +305,10 @@ def test_live_server_signed_payment_webhook(live_server: tuple[str, int]) -> Non
     payload: dict[str, Any] = {
         "event_id": "evt_live_webhook_01",
         "event_type": "payment.captured",
+        "provider": "mock_razorpay",
         "tenant_id": tenant_id,
         "payment_id": payment_id,
-        "provider_payment_id": "ch_mock_live_999",
+        "provider_payment_id": payment_id,
         "amount_minor": 129900,
         "currency": "INR",
         "status": "CAPTURED",

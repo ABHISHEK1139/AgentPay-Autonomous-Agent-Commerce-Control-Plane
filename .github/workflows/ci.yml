@@ -83,7 +83,7 @@ jobs:
       - name: Audit chain CLI verification
         run: uv run python scripts/verify_audit_chain.py --help
 
-      - name: CycloneDX 1.5 SBOM & SLSA 1.2 provenance verification
+      - name: CycloneDX 1.7 SBOM & SLSA 1.2 provenance verification
         run: uv run python scripts/generate_sbom.py --verify
 
       - name: Verify the blueprint was not rewritten by tooling

@@ -15,6 +15,7 @@ import base64
 import hashlib
 import hmac
 import json
+import threading
 import urllib.error
 import urllib.parse
 import urllib.request
@@ -32,7 +33,7 @@ from agentpay.domain.payments import (
     PaymentStatus,
     Refund,
 )
-from agentpay.security.ssrf import SSRFConfig, validate_outbound_url
+from agentpay.security.ssrf import SSRFConfig, inject_traceparent_header, validate_outbound_url
 
 PLACEHOLDER_SUBSTRINGS: Final[tuple[str, ...]] = (
     "placeholder",
@@ -115,6 +116,8 @@ class RazorpaySandboxProvider(PaymentProvider):
 
         self._transport = transport
         self.resolve_dns = resolve_dns
+        self._lock = threading.Lock()
+        self._attempt_to_provider_id: dict[str, str] = {}
         self._validate_credentials()
 
     def _validate_credentials(self) -> None:
@@ -174,23 +177,38 @@ class RazorpaySandboxProvider(PaymentProvider):
         if payload is not None:
             body_bytes = json.dumps(payload).encode("utf-8")
 
-        req = urllib.request.Request(
+        req_headers = {
+            "Authorization": f"Basic {auth_b64}",
+            "Content-Type": "application/json",
+            "Accept": "application/json",
+            "User-Agent": "AgentPay-Sandbox-Client/1.0",
+        }
+        req_headers = inject_traceparent_header(req_headers)
+
+        req = urllib.request.Request(  # noqa: S310
             url,
             data=body_bytes,
-            headers={
-                "Authorization": f"Basic {auth_b64}",
-                "Content-Type": "application/json",
-                "Accept": "application/json",
-                "User-Agent": "AgentPay-Sandbox-Client/1.0",
-            },
+            headers=req_headers,
             method=method,
         )
 
         try:
             if self._transport is not None:
                 status_code, resp_bytes, _ = self._transport(req)
+                if status_code >= 400:
+                    try:
+                        err_data = json.loads(resp_bytes.decode("utf-8")) if resp_bytes else {}
+                        err_desc = err_data.get("error", {}).get("description") or str(err_data)
+                    except Exception:
+                        err_desc = f"HTTP {status_code}"
+                    safe_msg = (
+                        str(err_desc)
+                        .replace(self.key_secret, "[REDACTED]")
+                        .replace(self.key_id, "[REDACTED]")
+                    )
+                    raise InvalidPaymentError(f"Razorpay API error HTTP {status_code}: {safe_msg}")
             else:
-                with urllib.request.urlopen(req, timeout=self.read_timeout_seconds) as resp:
+                with urllib.request.urlopen(req, timeout=self.read_timeout_seconds) as resp:  # noqa: S310
                     status_code = getattr(resp, "status", 200)
                     resp_bytes = resp.read()
 
@@ -292,6 +310,8 @@ class RazorpaySandboxProvider(PaymentProvider):
             status = PaymentStatus.AUTHORIZED if self.auto_capture else PaymentStatus.PENDING
 
         attempt_id = f"pay_{uuid.uuid4().hex[:16]}"
+        with self._lock:
+            self._attempt_to_provider_id[attempt_id] = provider_order_id
         return PaymentAttempt(
             attempt_id=attempt_id,
             intent_id=intent_id,
@@ -304,12 +324,40 @@ class RazorpaySandboxProvider(PaymentProvider):
             failure_reason=None,
         )
 
+    def register_provider_payment_id(self, attempt_id: str, provider_payment_id: str) -> None:
+        """Associate an internal attempt_id with a Razorpay order/payment ID (BUG-09)."""
+        if attempt_id and provider_payment_id:
+            with self._lock:
+                self._attempt_to_provider_id[attempt_id] = provider_payment_id
+
+    def _resolve_provider_payment_id(self, attempt_id: str) -> str:
+        """Resolve an internal attempt_id to a real Razorpay payment ID (`pay_...`) for capture/refund."""
+        with self._lock:
+            mapped_id = self._attempt_to_provider_id.get(attempt_id, attempt_id)
+        if not mapped_id.startswith("order_"):
+            return mapped_id
+
+        _, payments_data = self._request("GET", f"/orders/{mapped_id}/payments")
+        items = payments_data.get("items")
+        if isinstance(items, list) and items:
+            for item in items:
+                if isinstance(item, dict) and item.get("id"):
+                    real_pay_id = str(item["id"])
+                    with self._lock:
+                        self._attempt_to_provider_id[attempt_id] = real_pay_id
+                    return real_pay_id
+        raise InvalidPaymentError(
+            f"No Razorpay payment found for order '{mapped_id}' to capture or refund"
+        )
+
     def get_payment(self, tenant_id: str, attempt_id: str) -> PaymentAttempt:
-        """Fetch payment status from Razorpay for reconciliation (§43)."""
+        """Fetch payment status from Razorpay for reconciliation (§43, BUG-09)."""
+        with self._lock:
+            provider_id = self._attempt_to_provider_id.get(attempt_id, attempt_id)
         target_path = (
-            f"/orders/{attempt_id}"
-            if attempt_id.startswith("order_")
-            else f"/payments/{attempt_id}"
+            f"/orders/{provider_id}"
+            if provider_id.startswith("order_")
+            else f"/payments/{provider_id}"
         )
         try:
             _, data = self._request("GET", target_path)
@@ -323,12 +371,12 @@ class RazorpaySandboxProvider(PaymentProvider):
                     status=PaymentStatus.UNKNOWN,
                     idempotency_key=f"idem_{attempt_id}",
                     provider="razorpay",
-                    provider_payment_id=attempt_id,
+                    provider_payment_id=provider_id,
                     failure_reason="Gateway timeout; reconciliation required",
                 )
             raise
 
-        order_id = str(data.get("id") or attempt_id)
+        resolved_provider_id = str(data.get("id") or provider_id)
         notes = data.get("notes", {})
         intent_id = str(notes.get("intent_id") or "").strip() or f"intent_{attempt_id}"
         idem_key = (
@@ -360,12 +408,12 @@ class RazorpaySandboxProvider(PaymentProvider):
             status=status,
             idempotency_key=idem_key,
             provider="razorpay",
-            provider_payment_id=order_id,
+            provider_payment_id=resolved_provider_id,
             failure_reason=data.get("error_description"),
         )
 
     def capture_payment(self, tenant_id: str, attempt_id: str) -> PaymentAttempt:
-        """Capture an authorized Razorpay payment in sandbox (§41)."""
+        """Capture an authorized Razorpay payment in sandbox (§41, BUG-09)."""
         attempt = self.get_payment(tenant_id, attempt_id)
         if attempt.tenant_id != tenant_id:
             raise InvalidPaymentError(
@@ -374,7 +422,8 @@ class RazorpaySandboxProvider(PaymentProvider):
         if attempt.status == PaymentStatus.CAPTURED:
             return attempt
 
-        target_path = f"/payments/{attempt_id}/capture"
+        payment_id = self._resolve_provider_payment_id(attempt_id)
+        target_path = f"/payments/{payment_id}/capture"
         payload = {"amount": attempt.amount.minor_units, "currency": attempt.amount.currency}
         _, _ = self._request("POST", target_path, payload)
         return attempt.transition_to(PaymentStatus.CAPTURED)
@@ -386,7 +435,7 @@ class RazorpaySandboxProvider(PaymentProvider):
         amount: Money,
         reason: str,
     ) -> Refund:
-        """Issue a refund against a payment in sandbox (§44)."""
+        """Issue a refund against a payment in sandbox (§44, BUG-09)."""
         if amount.minor_units <= 0:
             raise InvalidPaymentError("Refund amount must be strictly positive")
 
@@ -402,7 +451,8 @@ class RazorpaySandboxProvider(PaymentProvider):
         if amount.minor_units > attempt.amount.minor_units:
             raise InvalidPaymentError("Refund amount exceeds payment amount")
 
-        target_path = f"/payments/{attempt_id}/refund"
+        payment_id = self._resolve_provider_payment_id(attempt_id)
+        target_path = f"/payments/{payment_id}/refund"
         payload = {
             "amount": amount.minor_units,
             "notes": {

@@ -13,12 +13,12 @@
   <a href="https://www.python.org/"><img src="https://img.shields.io/badge/python-3.12%2B-blue.svg" alt="Python 3.12+"></a>
   <a href="https://mypy-lang.org/"><img src="https://img.shields.io/badge/mypy-strict-brightgreen.svg" alt="Mypy Strict"></a>
   <a href="https://github.com/astral-sh/ruff"><img src="https://img.shields.io/badge/code_style-ruff-black.svg" alt="Ruff"></a>
-  <a href="apps/api/tests/"><img src="https://img.shields.io/badge/pytest-973_passed%20%7C%203_skipped-brightgreen.svg" alt="Pytest 973 passed, 3 skipped"></a>
-  <a href="tests/adversarial/"><img src="https://img.shields.io/badge/adversarial_harnesses-17_suites-brightgreen.svg" alt="17 Adversarial Suites"></a>
+  <a href="apps/api/tests/"><img src="https://img.shields.io/badge/pytest-1417_passed%20%7C%208_skipped-brightgreen.svg" alt="Pytest 1417 passed, 8 skipped"></a>
+  <a href="tests/adversarial/"><img src="https://img.shields.io/badge/adversarial_harnesses-17%2F17_passed-brightgreen.svg" alt="17/17 Adversarial Suites Passed"></a>
   <a href="tests/adversarial/stress_test_protocols.py"><img src="https://img.shields.io/badge/protocol_probes-70%2F70_passed-brightgreen.svg" alt="70/70 Protocol Probes"></a>
-  <a href="scripts/test_api_live.py"><img src="https://img.shields.io/badge/live_socket_tests-26%2F26_passed-brightgreen.svg" alt="26 Live Socket Tests"></a>
-  <a href="tests/web.test.mjs"><img src="https://img.shields.io/badge/web_accessibility-7_passed-brightgreen.svg" alt="Web Accessibility"></a>
-  <a href="dist/security/sbom.cyclonedx.json"><img src="https://img.shields.io/badge/SBOM-CycloneDX_1.5-blue.svg" alt="CycloneDX 1.5"></a>
+  <a href="scripts/test_api_live.py"><img src="https://img.shields.io/badge/live_socket_tests-27%2F27_passed-brightgreen.svg" alt="27 Live Socket Tests"></a>
+  <a href="tests/web.test.mjs"><img src="https://img.shields.io/badge/web_accessibility-9_passed-brightgreen.svg" alt="Web Accessibility"></a>
+  <a href="dist/security/sbom.cyclonedx.json"><img src="https://img.shields.io/badge/SBOM-CycloneDX_1.7-blue.svg" alt="CycloneDX 1.7"></a>
   <a href="dist/security/provenance.slsa.json"><img src="https://img.shields.io/badge/SLSA-Level_1.2-blue.svg" alt="SLSA 1.2"></a>
   <a href="LICENSE"><img src="https://img.shields.io/badge/license-Apache_2.0-blue.svg" alt="License Apache 2.0"></a>
 </p>
@@ -55,7 +55,7 @@
 - [5. Supporting Evidence & Empirical Verification](#5-supporting-evidence--empirical-verification)
   - [Verification Gates Overview](#verification-gates-overview)
   - [17 Dedicated Adversarial Stress Harnesses](#17-dedicated-adversarial-stress-harnesses)
-  - [26 Live TCP Socket HTTP Server Tests](#26-live-tcp-socket-http-server-tests)
+  - [27 Live TCP Socket HTTP Server Tests](#27-live-tcp-socket-http-server-tests)
   - [Web Accessibility & Control Center Contracts](#web-accessibility--control-center-contracts)
   - [Supply Chain Security (SBOM & SLSA Provenance)](#supply-chain-security-sbom--slsa-provenance)
   - [Architectural Boundary Enforcement](#architectural-boundary-enforcement)
@@ -84,7 +84,7 @@ As LLMs evolve from text generation to autonomous agentic tool execution, they a
 | **Floating-Point Arithmetic Vulnerabilities** | Rounding errors (`0.1 + 0.2 != 0.3`) accumulate in currency conversions, causing ledger drift or fractional exploits. | Integer-only minor units (paise, cents, yen) mapped to ISO 4217 exponent tables; zero IEEE 754 float in financial math (§122). |
 | **Privilege Escalation & Category Bypass** | Agent attempts to purchase restricted items by reclassifying categories or widening its own permissions. | AI sits strictly below the authorization boundary; deterministic policy engine verifies merchant whitelists and scopes (§14–§19). |
 | **Approval Hijacking & Parameter Tampering** | Human approves a ₹1,000 purchase; malicious agent mutates amount to ₹100,000 or switches recipient merchant. | Exact 9-field cryptographic approval binding (ADR-0007); any mutated field invalidates the approval token fail-closed. |
-| **Webhook Replay & Double-Capture** | Network retries or replayed webhook events cause duplicate payment captures or double inventory refunds. | Raw-byte HMAC-SHA256 signature verification, 300s timestamp tolerance windows, durable DB-backed replay locking (§42, §43). |
+| **Webhook Replay & Double-Capture** | Network retries or replayed webhook events cause duplicate payment captures or double inventory refunds. | Raw-byte HMAC-SHA256 signature verification, provider-specific timestamp bounds (Razorpay 86,400s/300s, Stripe 300s/30s), durable DB-backed replay locking returning `200 DUPLICATE`, and `202 QUARANTINED` for unmapped events (ADR-0008, §42, §43). |
 
 ### The Core Axiom
 
@@ -162,10 +162,10 @@ AgentPay is structured as a **modular monolith** adhering to strict Clean / Hexa
                       ┌───────────────────────┴───────────────────────┐
                       ▼                                               ▼
  ┌─────────────────────────────────────────┐     ┌─────────────────────────────────────────┐
- │       PAYMENT ADAPTERS (SANDBOX)        │     │       TAMPER-EVIDENT AUDIT LEDGER       │
- │  • Razorpay Sandbox (HMAC-SHA256)       │     │  • SHA-256 Hash-Chained Entries         │
- │  • Stripe Simulator (Timestamp Window)  │     │  • Autonomous PII / PCI Redaction       │
- │  • Mock Provider (Chaos Injections)     │     │  • Independent CLI Verifier Script      │
+ │   PAYMENT & DECISION ADAPTERS (SANDBOX) │     │       TAMPER-EVIDENT AUDIT LEDGER       │
+ │  • Razorpay Sandbox / Stripe Test Mode  │     │  • SHA-256 Hash-Chained Entries         │
+ │  • Mock Provider (Chaos Injections)     │     │  • Autonomous PII / PCI Redaction       │
+ │  • JEVDecisionEngine & MockDecision     │     │  • Independent CLI Verifier Script      │
  └─────────────────────────────────────────┘     └─────────────────────────────────────────┘
 ```
 
@@ -330,10 +330,10 @@ Outbound network requests from the agent control plane are strictly hardened (§
 
 Payment gateways notify AgentPay of payment completion via asynchronous webhooks (§42, §43):
 
-- **Raw-Byte HMAC Verification**: Webhook signatures are validated against raw HTTP request bytes before JSON decoding. This eliminates encoding normalization vulnerabilities.
-- **Supported Providers**: Cryptographic HMAC-SHA256 verification implemented for both **Razorpay** (`X-Razorpay-Signature`) and **Stripe** (`Stripe-Signature`).
-- **Timestamp Skew Tolerance**: Webhook headers must include a Unix timestamp within a strict 300-second window. Future timestamps (> 60s) and expired timestamps are rejected.
-- **Durable Deduplication**: Webhook event IDs are written to a durable database repository with unique constraints. Duplicate deliveries return HTTP `409 Conflict` without re-executing business logic or modifying inventory.
+- **Raw-Byte HMAC Verification**: Webhook signatures are validated against raw HTTP request bytes before JSON decoding. This eliminates encoding normalization vulnerabilities (ADR-0008).
+- **Supported Providers**: Dedicated routes with isolated secrets (`config/secrets.py` rotating secret windows): **Razorpay** (`POST /api/v1/webhooks/razorpay`, `X-Razorpay-Signature`), **Stripe** (`POST /api/v1/webhooks/stripe`, `Stripe-Signature`), and **Generic** (`POST /api/v1/webhooks/payments`, disabled with `404 ENDPOINT_NOT_FOUND` in `production`).
+- **Timestamp Skew Tolerance**: Razorpay verifies signed body `created_at` within an **86,400-second past / 300-second future** window; Stripe verifies signed `Stripe-Signature` header `t=` within a **300-second past / 30-second future** window; Generic verifies signed `timestamp.raw_body` within a **300-second** window.
+- **Durable Deduplication & Quarantine**: Replay identities are derived strictly from signed payload fields (never unsigned headers) and persisted in `provider_webhook_events` (`0008_webhook_replay_identity`) backed by a bounded FIFO L1 cache (`BoundedRecentKeys`). Authentic duplicate deliveries return **HTTP `200`** (`{"status": "DUPLICATE", ...}`), and unmapped or tenant-mismatch events fail closed to **HTTP `202`** (`{"status": "QUARANTINED", ...}`) without modifying inventory or orders (ADR-0008).
 
 ### 3.10 Tamper-Evident SHA-256 Chained Audit Ledger
 
@@ -357,24 +357,24 @@ AgentPay enforces strict tenant boundaries at the repository and service layers 
 
 In the event of an anomaly or security breach, operators can immediately pause autonomous execution (§21, §67):
 
-- **Instantaneous Circuit Breaker**: Invoking `POST /api/v1/emergency/pause` sets an atomic in-memory and distributed lock.
-- **Fail-Closed Gate**: While paused, all mutating endpoints (`/api/v1/actions`, `/agent/checkout`, `/api/v1/approvals/{id}/execute`) immediately reject incoming traffic with HTTP `503 Service Unavailable` (`EMERGENCY_PAUSE_ACTIVE`).
+- **DB-Backed Kill Switch**: Invoking `POST /api/v1/emergency/pause` persists state to `emergency_pause_records` via `SqlAlchemyEmergencyPauseRepository` (with configurable TTL caching and mutation invalidation). In production-like environments, if the shared store is unreachable, mutating routes fail closed with HTTP `503 DEPENDENCY_UNAVAILABLE`.
+- **Fail-Closed Gate**: While paused, all mutating endpoints (`/api/v1/actions`, `/agent/checkout`, `/api/v1/approvals/{id}/execute`, protocol execution routes) immediately reject incoming traffic with HTTP `503 Service Unavailable` (`EMERGENCY_PAUSE_ACTIVE`).
 - **Granular Scoping**: The kill switch can be tripped globally or scoped to a specific compromised tenant or agent.
 
 ---
 
 ## 4. Protocol Interoperability (ACP, AP2, UAP, x402)
 
-AgentPay provides domain adapters translating emerging agent commerce specifications into canonical `ActionRequest` objects:
+AgentPay provides domain adapters translating emerging agent commerce specifications into canonical `ActionRequest` objects (`ADR-0016`, `AGENTS.md §107–§108`):
 
-| Protocol | Originating Initiative | Specification Status | AgentPay Implementation Status |
-|---|---|---|---|
-| **ACP** (Agentic Commerce Protocol) | [OpenAI Commerce Spec](https://developers.openai.com/commerce) | Draft Standard | Full translation of cart discovery, action intent, and checkout lifecycle. |
-| **AP2** (Agent Payments Protocol) | [Google AP2 Initiative](https://ap2-protocol.org/) | Open Standard Alignment | Tokenized mandate verification, payer/payee schema mapping, and amount bounds. |
-| **UAP** (Universal Agent Protocol) | AgentPay Open RPC | Internal Reference | Capability negotiation, task delegation, and structured evidence exchange. |
-| **x402** | [Coinbase x402](https://www.coinbase.com/en-in/developer-platform/discover/launches/x402) | Prototype Specification | Native HTTP 402 Payment Required negotiation for agent micro-transactions. |
+| Protocol | Target Specification | Conformance Level | AgentPay Implementation Scope | Documentation |
+|---|---|---|---|---|
+| **ACP** (Agentic Commerce Protocol) | [ACP Checkout OpenAPI `2026-04-17`](https://github.com/agentic-commerce-protocol/agentic-commerce-protocol) | `adapter prototype` | `2026-04-17` checkout sessions (`/api/v1/acp/checkout_sessions*`), catalog-priced carts, mandatory `API-Version` & scoped `Idempotency-Key` (legacy `/api/v1/protocols/acp/checkout` labelled `experimental internal format`). | [`docs/protocols/acp.md`](docs/protocols/acp.md) |
+| **AP2** (Agent Payments Protocol) | [Google AP2 `v0.2`](https://github.com/google-agentic-commerce/AP2) | `adapter prototype` | Merchant-role closed Checkout (`mandate.checkout.1`) and Payment (`mandate.payment.1`) mandate verification via `PyJWT[crypto]` `ES256`/`ES384` against per-tenant `AGENTPAY_AP2_TRUST_ANCHORS` (`BUG-06 Option A`, legacy route labelled `experimental internal format`). | [`docs/protocols/ap2.md`](docs/protocols/ap2.md) |
+| **x402** (HTTP 402 Extension) | [x402 Foundation `v2`](https://github.com/x402-foundation/x402) | `adapter prototype` | Base64 JSON header codec (`PAYMENT-REQUIRED`, `PAYMENT-SIGNATURE`, `PAYMENT-RESPONSE`), 8 KiB bound, `exact` scheme, SSRF-pinned `FacilitatorClient`, fail-closed empty `AGENTPAY_X402_ASSET_MAP` (`ESC-05`). | [`docs/protocols/x402.md`](docs/protocols/x402.md) |
+| **UAP** (Universal Agent Protocol) | AgentPay Internal JSON-RPC (`agentpay-internal`) | `experimental internal format` | Internal JSON-RPC 2.0 prototype (`ESC-06`); zero external industry standard conformance claimed. | [`docs/protocols/uap.md`](docs/protocols/uap.md) |
 
-*Note: Protocol adapters provide verified local translations to internal domain models; formal third-party protocol compliance certification has not been performed (§108).*
+*Note: Protocol adapters start at `adapter prototype` or `experimental internal format` per `ADR-0016`; formal third-party protocol compliance certification has not been performed (`§108`, `§144`, `ESC-09`).*
 
 ---
 
@@ -386,79 +386,81 @@ AgentPay enforces zero-trust engineering standards. Quality and safety claims ar
 
 | Verification Gate | Target Scope | Metric / Result | Command |
 |---|---|---|---|
-| **Ruff Code Formatting** | 222 source files | `clean` (0 formatting diffs) | `uv run ruff format --check .` |
-| **Ruff Linter** | 222 source files | `clean` (0 lint warnings) | `uv run ruff check .` |
-| **Mypy Static Analysis** | 200 source files | `clean` (`--strict`, 0 type errors) | `uv run mypy` |
-| **Pytest Full Suite** | Unit, integration, property | **973 passed, 0 failed, 3 opt-in skips** | `uv run pytest` |
-| **Live TCP Socket Suite** | Real socket HTTP E2E | **26 passed, 0 failed** | `uv run python scripts/test_api_live.py` |
+| **Ruff Code Formatting** | 393 Python files | `clean` (0 formatting diffs) | `uv run ruff format --check .` |
+| **Ruff Linter & Bandit (`S`)** | 393 Python files | `clean` (0 lint / Bandit `S` violations) | `uv run ruff check .` / `uv run ruff check --select S .` |
+| **Mypy Static Analysis** | 374 source files | `clean` (`--strict`, 0 type errors) | `uv run mypy` |
+| **Pytest Full Suite** | Unit, property, contract, data, integration | **1417 passed, 0 failed, 8 opt-in skips** | `uv run pytest` |
+| **Hypothesis Property Suite** | Properties 1–38 (`apps/api/tests/unit/properties`) | **90 passed, 0 failed** | `uv run pytest --hypothesis-show-statistics apps/api/tests/unit/properties` |
+| **Live TCP Socket Suite** | Real socket HTTP E2E | **27 passed, 0 failed** | `uv run python scripts/test_api_live.py` |
 | **Protocol Probes Harness** | ACP, AP2, UAP, x402 fuzzing | **70 passed, 0 failed** | `uv run python tests/adversarial/stress_test_protocols.py` |
-| **Web UI & ARIA Contracts** | Accessibility & Live API | **7 passed, 0 failed** | `node --test tests/web.test.mjs` |
-| **Supply Chain Verification**| CycloneDX 1.5 & SLSA 1.2 | `verified successfully` | `uv run python scripts/generate_sbom.py --verify` |
+| **Web UI & ARIA Contracts** | Accessibility, CSP, live client | **9 passed, 0 failed** | `node --test tests/web.test.mjs` |
+| **Supply Chain Verification** | CycloneDX 1.7 (59 components) & SLSA 1.2 | `verified successfully` | `uv run python scripts/generate_sbom.py --verify` |
 
 ### 17 Dedicated Adversarial Stress Harnesses
 
-Located in `tests/adversarial/`, these empirical scripts subject the platform to hostile concurrency races, malicious injection, and boundary tampering:
+Located in `tests/adversarial/`, all 17 scripts in `Makefile` / `.github/workflows/ci.yml` pass with exit code `0` (`17/17`):
 
 | Stress Harness Script | Adversarial Attack Vectors Tested | Result |
 |---|---|---|
-| `stress_test_protocols.py` | 70 distinct probes: negative amounts, float coercion, currency mismatches, missing IDs, expired mandates across ACP, AP2, UAP, and x402. | **70/70 Passed** |
-| `stress_test_concurrency.py` | Multi-threaded race conditions: concurrent checkout on single inventory stock, double-spend attempts. | **4/4 Passed** |
-| `stress_test_client_privilege.py` | Least-privilege caller persona enforcement: strict unconfigured client rejection, caller spoofing prevention. | **6/6 Passed** |
-| `stress_test_money.py` | ISO 4217 minor unit invariants, IEEE 754 float rejection, rational fraction FX conversion accuracy. | **6/6 Passed** |
-| `stress_test_webhooks.py` | HMAC verification, timestamp drift rejection, durable replay deduplication under concurrent webhook delivery. | **8/8 Passed** |
-| `stress_test_webhook_crypto.py` | Raw-byte HMAC-SHA256 signature verification, key rotation handling, invalid signature fail-closed checks. | **Passed** |
-| `stress_test_m1_tenant_isolation.py` | Cross-tenant resource inspection, cross-tenant approval stealing, tenant header tampering. | **Passed** |
+| `stress_test_protocols.py` | 70 distinct probes: negative amounts, float coercion, currency mismatches, missing IDs, expired mandates across ACP, AP2, UAP, and x402. | **Passed (70/70)** |
+| `stress_test_concurrency.py` | Multi-threaded race conditions: concurrent checkout on single inventory stock, double-spend attempts. | **Passed (4/4)** |
+| `stress_test_client_privilege.py` | Least-privilege caller persona enforcement: strict unconfigured client rejection, caller spoofing prevention. | **Passed** |
+| `stress_test_money.py` | ISO 4217 minor unit invariants, IEEE 754 float rejection, rational fraction FX conversion accuracy. | **Passed** |
+| `stress_test_webhooks.py` | HMAC verification, timestamp drift rejection, durable replay deduplication under concurrent webhook delivery. | **Passed** |
+| `stress_test_webhook_crypto.py` | Raw-byte HMAC-SHA256 signature verification, key rotation handling, invalid signature fail-closed checks (54 probes). | **Passed (54 probes)** |
+| `stress_test_m1_tenant_isolation.py` | Cross-tenant resource inspection, cross-tenant approval stealing, tenant header tampering (`4/4` probes). | **Passed (4/4)** |
 | `stress_test_m2_durable_webhooks.py` | Durable database-backed webhook deduplication across simulated server restarts and crashes. | **Passed** |
-| `stress_test_m2_saga_concurrency.py` | SAGA inventory compensation integrity under 20+ concurrent race conditions. | **8/8 Passed** |
-| `stress_test_m3_sandbox_config.py` | Sandbox credential validation, live-credential rejection in sandbox profile, fail-closed configs. | **Passed** |
+| `stress_test_m2_saga_concurrency.py` | SAGA inventory compensation integrity under concurrent race conditions (`8/8` probes). | **Passed (8/8)** |
+| `stress_test_m3_sandbox_config.py` | Sandbox credential validation, live-credential rejection in sandbox profile, fail-closed configs (`104/104` checks). | **Passed (104/104)** |
 | `stress_test_m4_approval_binding.py` | Fuzzing and parameter tampering across all 9 approval binding fields. | **Passed** |
-| `stress_test_m4_challenger_edge_cases.py`| Dataclass immutability bypass attacks, 30-thread concurrent approval consumption races. | **Passed** |
-| `stress_test_m6_shared_operational_controls.py` | Multi-replica distributed emergency pause synchronization and race prevention. | **Passed** |
-| `stress_test_m7_auth_deployment_profile.py` | Header vs Bearer token identity enforcement across production and development profiles. | **Passed** |
+| `stress_test_m4_challenger_edge_cases.py` | Dataclass immutability bypass attacks, 30-thread concurrent approval consumption races. | **Passed** |
+| `stress_test_m6_shared_operational_controls.py` | DB-backed shared emergency pause synchronization and multi-replica fail-closed controls. | **Passed** |
+| `stress_test_m7_auth_deployment_profile.py` | Header vs Bearer token identity enforcement, production observability auth, and redaction (`5/5` probes). | **Passed (5/5)** |
 | `stress_test_m8_sandbox_e2e_reconciliation.py` | End-to-end payment reconciliation against Razorpay sandbox simulated lifecycle. | **Passed** |
-| `stress_test_model_gateway_resilience.py` | Advisory model timeout fallback, token budget exhaustion, graceful model failure handling. | **6/6 Passed** |
-| `stress_test_ssrf_resilience.py` | Outbound SSRF filter against private RFC 1918 IPs, AWS/GCP metadata endpoints (169.254.169.254), circuit breaker trip states. | **9/9 Passed** |
+| `stress_test_model_gateway_resilience.py` | Advisory model timeout fallback, token budget exhaustion, graceful model failure handling (`6/6` probes). | **Passed (6/6)** |
+| `stress_test_ssrf_resilience.py` | Outbound SSRF filter against private RFC 1918 IPs, cloud metadata endpoints (`169.254.169.254`), circuit breaker states (`9/9` probes). | **Passed (9/9)** |
 
-### 26 Live TCP Socket HTTP Server Tests
+### 27 Live TCP Socket HTTP Server Tests
 
-Rather than testing only in-memory mock routers, `scripts/test_api_live.py` spins up an ephemeral HTTP server on a live OS-assigned TCP socket and executes 26 end-to-end integration tests over real network wire:
+Rather than testing only in-memory mock routers, `scripts/test_api_live.py` spins up an ephemeral HTTP server on a live OS-assigned TCP socket and executes 27 end-to-end integration tests over real network wire:
 
 ```powershell
 uv run python scripts/test_api_live.py
 ```
 ```text
-  [PASS] 1. Health Check                        (22.0ms)
-  [PASS] 2. System Diagnostics                  (14.5ms)
-  [PASS] 3. OpenAPI Specification               (15.4ms)
-  [PASS] 4. Prometheus Metrics                  (18.6ms)
-  [PASS] 5. Supply Chain SBOM Metadata          (46.7ms)
-  [PASS] 6. CORS Preflight Negotiation          (10.9ms)
-  [PASS] 7. Unauthenticated Access Rejection    (15.9ms)
-  [PASS] 8. Invalid Credentials Rejection       (15.0ms)
-  [PASS] 9. Cross-Tenant Denial                 (15.9ms)
-  [PASS] 10. Catalog Product Discovery          (2 products, 14.7ms)
-  [PASS] 11. Product Detail Inspection          (15.6ms)
-  [PASS] 12. Inventory Stock Lookup             (50 in stock, 0.9ms)
-  [PASS] 13. Autonomous Purchase Under Limit    (order: ord_5687c61e14044e95, 1.5ms)
-  [PASS] 14. Human Approval Policy Gating       (approval_id: appr_f702fef6d06a4bdd, 1.6ms)
-  [PASS] 15. Query Pending Approvals            (1 pending, 11.0ms)
-  [PASS] 16. Grant Human Approval               (15.3ms)
-  [PASS] 17. Execute Approved Purchase          (order: ord_1a5f9278c9da4ff2, 15.6ms)
-  [PASS] 18. Anti-Double-Spend Single Use       (15.4ms)
-  [PASS] 19. Emergency Status Query             (1.1ms)
-  [PASS] 20. Trigger Emergency Kill Switch      (13.1ms)
-  [PASS] 21. Kill Switch Fail-Closed (503)      (15.4ms)
-  [PASS] 22. Resume Normal Operations           (14.9ms)
-  [PASS] 23. HMAC-SHA256 Webhook Ingestion      (status: PROCESSED, 15.6ms)
-  [PASS] 24. Anti-Replay Webhook Defense        (15.3ms)
-  [PASS] 25. Tampered Webhook Signature Rejection (15.5ms)
-  [PASS] 26. ACP Protocol Adapter Checkout      (16.2ms)
-FINAL RESULT: 26 passed, 0 failed.
+  [PASS] 1. Health Check
+  [PASS] 2. System Diagnostics                  (anon=401, admin=200)
+  [PASS] 3. OpenAPI Specification
+  [PASS] 4. Prometheus Metrics                  (anon=401, admin=200)
+  [PASS] 5. Supply Chain SBOM Metadata
+  [PASS] 6. CORS Preflight Negotiation
+  [PASS] 7. Unauthenticated Access Rejection
+  [PASS] 8. Invalid Credentials Rejection
+  [PASS] 9. Cross-Tenant Denial
+  [PASS] 10. Catalog Product Discovery
+  [PASS] 11. Product Detail Inspection
+  [PASS] 12. Inventory Stock Lookup
+  [PASS] 13. Autonomous Purchase Under Limit
+  [PASS] 14. Human Approval Policy Gating
+  [PASS] 15. Query Pending Approvals
+  [PASS] 16. Grant Human Approval
+  [PASS] 17. Execute Approved Purchase
+  [PASS] 18. Anti-Double-Spend Single Use
+  [PASS] 19. Emergency Status Query
+  [PASS] 20. Trigger Emergency Kill Switch
+  [PASS] 21. Kill Switch Fail-Closed (503)
+  [PASS] 22. Resume Normal Operations
+  [PASS] 23. HMAC-SHA256 Webhook Ingestion      (status: PROCESSED)
+  [PASS] 24. Anti-Replay Webhook Defense        (status: DUPLICATE)
+  [PASS] 25. Unmapped Webhook Quarantine        (status: QUARANTINED)
+  [PASS] 26. Tampered Webhook Signature Rejection
+  [PASS] 27. ACP Protocol Adapter Checkout
+FINAL RESULT: 27 passed, 0 failed.
 ```
 
 ### Web Accessibility & Control Center Contracts
 
-The React Control Center (`apps/web/`) is validated via Node.js test runner (`node --test tests/web.test.mjs`), enforcing WCAG 2.1 / ARIA landmark accessibility (§121), keyboard navigation contracts, and authenticated live API client integration:
+The React Control Center (`apps/web/`) is validated via Node.js test runner (`node --test tests/web.test.mjs`), enforcing WCAG 2.1 / ARIA landmark accessibility (§121), keyboard navigation contracts, strict CSP with locally compiled Tailwind CSS, and authenticated live API client integration (**9 passed, 0 failed**):
 - ARIA landmarks (`role="main"`, `role="banner"`, `role="region"`).
 - Keyboard modal focus trapping and Escape-key dismissal.
 - Live API client integration: authenticates calls, handles network partitions, and never fabricates success when the server is unreachable.
@@ -466,14 +468,14 @@ The React Control Center (`apps/web/`) is validated via Node.js test runner (`no
 ### Supply Chain Security (SBOM & SLSA Provenance)
 
 AgentPay features integrated supply-chain security tooling:
-- **CycloneDX 1.5 SBOM**: Generates a standardized Software Bill of Materials documenting all dependencies, licenses, and hashes (`scripts/generate_sbom.py --verify`, exportable via `GET /api/v1/security/sbom`).
-- **SLSA 1.2 Provenance**: Produces verifiable build provenance statements adhering to Supply-chain Levels for Software Artifacts (SLSA) v1.2 specifications.
+- **CycloneDX 1.7 SBOM**: Generates a standardized Software Bill of Materials documenting all 59 dependencies, licenses, and hashes (`scripts/generate_sbom.py --verify`, exportable via `GET /api/v1/security/sbom`).
+- **SLSA 1.2 Provenance**: Produces verifiable build provenance statements adhering to Supply-chain Levels for Software Artifacts (SLSA) v1.2 Build Track specifications.
 
 ### Architectural Boundary Enforcement
 
-To guarantee domain purity, an AST-based architectural test (`apps/api/tests/unit/test_architecture_boundaries.py`) scans all files in `apps/api/src/agentpay/domain/` on every build:
+To guarantee domain purity, an AST-based architectural test (`apps/api/tests/unit/test_architecture_boundaries.py`) scans all files in `apps/api/src/agentpay/domain/` and `application/` on every build (**15 tests passing**):
 - **Zero Framework Imports (§10)**: Prohibits imports of FastAPI, Flask, SQLAlchemy, requests, httpx, or any external framework in the domain core.
-- **Self-Testing Checker**: The architectural test includes a built-in negative test to verify that the boundary checker cannot pass vacuously.
+- **Self-Testing Checker**: The architectural test includes negative tests to verify that the boundary checker cannot pass vacuously.
 
 ---
 
@@ -481,17 +483,20 @@ To guarantee domain purity, an AST-based architectural test (`apps/api/tests/uni
 
 In alignment with honest engineering principles (§108, §144), AgentPay clearly documents its architectural boundaries:
 
-1. **Sandbox / Simulation Mode Only (§151)**:
-   - AgentPay operates with sandboxed and simulated payment providers (**Razorpay Sandbox** and **Stripe Simulator**). Zero live-money processing is active by default.
+1. **Sandbox / Test-Mode / Mock Mode Only (§151, `ESC-03`)**:
+   - AgentPay operates with sandboxed, test-mode, and simulated payment providers (**`RazorpaySandboxProvider`**, **`StripeTestModeProvider`**, and **`MockPaymentProvider`**) alongside **`JEVDecisionEngine`** (verified hermetically; live endpoint `ESC-04`) and **`MockDecisionEngine`**. Zero live-money processing is active by default.
    - The platform strictly rejects raw credit card numbers, PANs, and CVVs. All cardholder interactions must occur through tokenized provider redirects or mandates (§40).
 2. **Single-Merchant Cart Scope (ADR-0006)**:
    - Multi-item shopping carts (`/agent/carts`) are strictly single-merchant per checkout. Cross-merchant shopping carts are deliberately excluded to prevent multi-merchant settlement insolvencies and partial capture complications.
-3. **Local Reference Architecture vs Cloud Deployment**:
-   - The current repository is optimized as a high-performance modular monolith. PostgreSQL 17 and Redis containers are provided via `docker-compose.yml`, but multi-region distributed consensus and Kubernetes Helm charts are planned future roadmap items.
+3. **Local Reference Architecture vs Cloud Deployment (`ESC-01`, `ESC-02`)**:
+   - The current repository is structured as a modular monolith with `AsgiServingApp`, `ReadinessService`, `Dockerfile`, and `FileMountSecretProvider`. PostgreSQL 17 and Redis containers are declared in `docker-compose.yml`, while production hosting/TLS (`ESC-01`) and centralized KMS/Vault secret management (`ESC-02`) remain operator escalations.
 4. **Advisory Nature of AI Models**:
-   - Advisory risk scores and recommendations from LLMs or JEV are probabilistic. The platform's security guarantees do **not** rely on the model being truthful or unhackable; the deterministic policy layer enforces safety regardless of model output.
-5. **Certification Status**:
-   - The platform is *designed for* and *tested against* principles from OWASP Top 10 for LLMs, ASVS v4, and ISO 4217. It has *not* undergone third-party commercial certification or formal regulatory compliance audits.
+   - Advisory risk scores and recommendations from LLMs or `JEVDecisionEngine` are probabilistic. The platform's security guarantees do **not** rely on the model being truthful or unhackable; `combine_with_advisory` ensures the deterministic policy layer enforces safety regardless of model output.
+5. **Standards Alignment & Non-Certification Posture (§108, §144, `ESC-09`)**:
+   - Per `AGENTS.md §108/§144`, AgentPay distinguishes *designed for*, *aligned with*, *tested against*, and *certified by*:
+     - **Tested against** (local automated suites): **OWASP ASVS 5.0.0** (`docs/security/asvs-5.0.0-mapping.md`, `security/asvs/verification.yaml`), **OWASP Top 10 for Agentic Applications (2026) (`ASI01`–`ASI10`)** (`docs/security/standards-matrix.md`), **OWASP Top 10 for LLM Applications**, **OWASP API Security Top 10 (2023)**, **OpenAPI 3.2.0** (`test_openapi_contract.py`), **OAuth 2.0 RFC 9700 / DPoP RFC 9449** (`test_property_13_token_validation.py`, `test_property_14_dpop_proofs.py`), and **ISO 4217 (SIX Amendment 180)** (`test_iso4217_registry.py`).
+     - **Designed for / Aligned with**: SLSA v1.2 Source Track, PCI DSS v4.0.1, India DPDP Act 2023, CERT-In guidelines (see `docs/security/standards-matrix.md` and `docs/engineering/gap-register.md`).
+     - **Certified by**: **None.** AgentPay has *not* undergone third-party commercial certification, QSA assessment, or external penetration testing (`ESC-09`).
 
 ---
 
@@ -565,53 +570,71 @@ Open `http://localhost:5173` to interact with:
 The standalone `agentpay-sdk` (`packages/sdk/`) provides a typed, zero-dependency client:
 
 ```python
-from agentpay_sdk import AgentPayClient
+from agentpay_sdk import AgentPay
 
 # 1. Initialize client
-client = AgentPayClient(base_url="http://127.0.0.1:8000", tenant_id="tenant_01")
+client = AgentPay(
+    base_url="http://127.0.0.1:8000",
+    tenant_id="tenant_01",
+    api_key="test_bearer_agent_token",
+)
 
 # 2. Search catalog
-products = client.search_catalog("developer laptop")
-print(f"Found {len(products)} products")
+catalog = client.catalog.list_products(query="developer laptop")
+print(f"Found {len(catalog['products'])} products")
 
 # 3. Submit autonomous purchase action
-result = client.submit_purchase(
+result = client.actions.request_purchase(
     agent_id="agent_01",
     product_id="prod_01",
     variant_id="var_01",
     amount_minor=129900,  # ₹1,299.00
     currency="INR",
-    purpose="developer hardware procurement",
+    intent_purpose="developer hardware procurement",
 )
 
-if result.status == "COMPLETED":
-    print(f"Purchase successful! Order ID: {result.order_id}")
-elif result.status == "PENDING_APPROVAL":
-    print(f"Gated by policy: Requires human approval (ID: {result.approval_id})")
+if result["status"] == "COMPLETED":
+    print(f"Purchase successful! Order ID: {result['order_id']}")
+elif result["status"] == "PENDING_APPROVAL":
+    print(f"Gated by policy: Requires human approval (ID: {result['approval_id']})")
 ```
 
 ---
 
 ## 9. Core API Endpoints
 
-| Method | Endpoint | Description |
-|---|---|---|
-| `POST` | `/api/v1/actions` | Submit an `ActionRequest` for autonomous evaluation and execution. |
-| `GET` | `/api/v1/actions/{id}` | Inspect execution status, policy evaluation, and order ID. |
-| `POST` | `/agent/carts` | Create a new shopping cart for the authenticated agent (ADR-0006). |
-| `GET` | `/agent/carts/{id}` | Inspect cart line items, resolved prices, and total minor units. |
-| `POST` | `/agent/carts/{id}/items` | Add or update a product variant line item (single-merchant cart). |
-| `POST` | `/agent/checkout` | Multi-item checkout: policy check, approvals, 1 payment, N orders. |
-| `GET` | `/api/v1/approvals` | List pending human approvals for the current tenant. |
-| `GET` | `/api/v1/approvals/{id}` | Inspect full 9-field binding context for a specific approval. |
-| `POST` | `/api/v1/approvals/{id}/grant` | Grant human approval for a pending action. |
-| `POST` | `/api/v1/approvals/{id}/execute` | Execute an action presenting a valid, unconsumed approval token. |
-| `POST` | `/api/v1/webhooks/payments` | Ingest and reconcile signed Stripe/Razorpay payment webhooks. |
-| `POST` | `/api/v1/emergency/pause` | Emergency kill switch: pause autonomous actions globally or by tenant. |
-| `POST` | `/api/v1/emergency/resume` | Resume operations after resolving an incident. |
-| `GET` | `/api/v1/metrics` | Prometheus operational counters, latencies, and transaction metrics. |
-| `GET` | `/api/v1/security/sbom` | Export CycloneDX 1.5 Software Bill of Materials. |
-| `GET` | `/api/v1/health` | Service health and subsystem diagnostic status. |
+Full machine-validated OpenAPI 3.2.0 contract (`57` operations across `55` path templates) lives in [`docs/api/openapi.json`](docs/api/openapi.json) and is driven by `RouteTable` (`apps/api/src/agentpay/api/routes.py`):
+
+| Method | Endpoint | Auth / Notes | Description |
+|---|---|---|---|
+| `GET` | `/api/v1/health` | Public | Service liveness and emergency pause indicator. |
+| `GET` | `/api/v1/ready`, `/ready` | Public | Dependency readiness (`database`, `migrations`, `shared_state`, `payment_provider`). |
+| `GET` | `/openapi.json` | Public | Full OpenAPI 3.2.0 specification document. |
+| `GET` | `/.well-known/agent-commerce`, `/.well-known/agent-capability.json`, `/.well-known/agent-configuration` | Public | Machine-readable capability, currency, and protocol conformance discovery. |
+| `GET` | `/api/v1/system/config` | Bearer (`ADMIN` / `AGENT_OPERATOR`) | Safe runtime system configuration summary (F-21). |
+| `GET` | `/api/v1/metrics` | Bearer (`ADMIN` / `AGENT_OPERATOR` by default) | Prometheus operational counters, latencies, and transaction metrics. |
+| `GET` | `/api/v1/security/sbom` | Bearer (`ADMIN` / `AGENT_OPERATOR` by default) | Export CycloneDX 1.7 SBOM & SLSA 1.2 provenance metadata. |
+| `GET` | `/agent/catalog` | Bearer (`commerce:read`, tenant) | Search and list tenant product catalog. |
+| `GET` | `/agent/products/{product_id}` | Bearer (`commerce:read`, tenant) | Retrieve product details and specifications. |
+| `GET` | `/agent/products/{product_id}/inventory` | Bearer (`commerce:read`, tenant) | Real-time inventory stock lookup. |
+| `GET` | `/agent/products/{product_id}/evidence` | Bearer (`commerce:read`, tenant) | Persisted catalog provenance & evidence chain. |
+| `POST` | `/agent/carts` | Bearer (`commerce:write`, tenant) | Create a new single-merchant shopping cart (ADR-0006). |
+| `GET` | `/agent/carts/{cart_id}` | Bearer (`commerce:read`, tenant) | Inspect cart line items, resolved prices, and total minor units. |
+| `POST` | `/agent/carts/{cart_id}/items`, `.../items/remove` | Bearer (`commerce:write`, tenant) | Add or remove cart line items under checkout-lock protection. |
+| `POST` | `/agent/checkout`, `/api/v1/agent/checkout` | Bearer (`commerce:write`, tenant) | Multi-item checkout: policy check, approvals, 1 payment, N orders. |
+| `POST` | `/api/v1/actions`, `/agent/actions` | Bearer (`commerce:write`, tenant) | Submit an `ActionRequest` for policy evaluation and execution. |
+| `POST` | `/api/v1/tools/{tool_name}/invoke`, `/agent/tools/{tool_name}/execute` | Bearer (`commerce:write`, tenant) | Invoke a fixed-registry platform tool. |
+| `GET` | `/api/v1/approvals`, `/api/v1/approvals/{approval_id}` | Bearer (`commerce:read`, tenant) | List pending approvals or inspect 9-field binding context. |
+| `POST` | `/api/v1/approvals/{approval_id}/{approve,grant,reject}` | Bearer (`commerce:write`, tenant) | Approve/grant or reject a pending human approval. |
+| `POST` | `/api/v1/approvals/{approval_id}/execute` | Bearer (`commerce:write`, tenant) | Execute an action presenting a valid, single-use approval token. |
+| `POST` | `/api/v1/webhooks/razorpay` | HMAC (`X-Razorpay-Signature`) | Ingest and reconcile signed Razorpay webhooks (`200 PROCESSED`/`DUPLICATE`, `202 QUARANTINED`). |
+| `POST` | `/api/v1/webhooks/stripe` | HMAC (`Stripe-Signature`) | Ingest and reconcile signed Stripe webhooks (`200 PROCESSED`/`DUPLICATE`, `202 QUARANTINED`). |
+| `POST` | `/api/v1/webhooks/payments` | HMAC (Disabled `404` in `production`) | Generic payment webhook for local/sandbox use only (`ADR-0008`). |
+| `GET` | `/api/v1/emergency/status` | Bearer (`ADMIN` / `AGENT_OPERATOR`) | Query shared DB-backed emergency pause status. |
+| `POST` | `/api/v1/emergency/pause`, `/api/v1/emergency/resume` | Bearer (`ADMIN` / `AGENT_OPERATOR`) | Emergency kill switch: pause or resume autonomous mutations. |
+| `POST` / `GET` | `/api/v1/acp/checkout_sessions*`, `/api/v1/protocols/acp/checkout_sessions*` | Bearer (tenant) | ACP `2026-04-17` checkout sessions (`create`, `get`, `update`, `complete`, `cancel`, `expire`). |
+| `POST` | `/api/v1/protocols/ap2/v0.2/checkouts/{session_id}/mandates` | Bearer (`commerce:write`, tenant) | AP2 `v0.2` mandate verification (`PyJWT` `ES256`/`ES384` + tenant trust anchors). |
+| `POST` | `/api/v1/protocols/{acp/checkout,acp/actions,ap2/mandates,ap2/payments,uap/rpc,uap/messages,x402/pay,x402/challenge}` | Bearer (`commerce:write`, tenant) | Legacy protocol adapter routes (labelled `experimental internal format`). |
 
 ---
 
@@ -623,28 +646,32 @@ All quality gates can be independently reproduced using locked tool versions:
 # 1. Synchronize hermetic virtualenv
 uv sync
 
-# 2. Code formatting verification (222 files clean)
+# 2. Code formatting verification (393 files clean)
 uv run ruff format --check .
 
-# 3. Code linting verification (clean)
+# 3. Code linting & Bandit SAST verification (clean)
 uv run ruff check .
+uv run ruff check --select S .
 
-# 4. Strict static type checking (200 files clean)
+# 4. Strict static type checking (374 files clean)
 uv run mypy
 
-# 5. Unit, property, and integration tests (973 passed, 3 skipped)
+# 5. Unit, property, contract, data, and integration tests (1417 passed, 8 opt-in skips)
 uv run pytest
 
-# 6. Live TCP socket end-to-end tests (26 passed)
+# 6. Hypothesis property tests with statistics (90 passed)
+uv run pytest --hypothesis-show-statistics apps/api/tests/unit/properties
+
+# 7. Live TCP socket end-to-end tests (27 passed)
 uv run python scripts/test_api_live.py
 
-# 7. Protocol probes fuzzing harness (70 passed)
+# 8. Protocol probes fuzzing harness (70 passed) & all 17 adversarial scripts
 uv run python tests/adversarial/stress_test_protocols.py
 
-# 8. Web Control Center accessibility & client tests (7 passed)
+# 9. Web Control Center accessibility & client tests (9 passed)
 node --test tests/web.test.mjs
 
-# 9. Supply chain SBOM and SLSA provenance verification
+# 10. Supply chain SBOM (CycloneDX 1.7, 59 components) and SLSA 1.2 provenance verification
 uv run python scripts/generate_sbom.py --verify
 ```
 
@@ -653,16 +680,27 @@ uv run python scripts/generate_sbom.py --verify
 ## 11. Repository Documentation Roadmap
 
 - **[Developer Quickstart](docs/onboarding/quickstart.md)** — Zero to running in 5 minutes.
+- **[Production Serving Guide](docs/operations/production-serving.md)** — Uvicorn, reverse proxy, readiness probes, and container security.
 - **[Architecture Specification](docs/architecture/architecture.md)** — Domain purity, ports, and sagas.
-- **[Architecture Decision Records (ADRs)](docs/decisions/)** — Architectural choices:
-  - `ADR-0001`: Modular monolith over premature microservices.
-  - `ADR-0004`: Approval principal and tenant binding.
-  - `ADR-0006`: Multi-item single-merchant cart checkout.
-  - `ADR-0007`: Exact 9-field cryptographic approval binding with agent identity.
-- **[Protocol Adapters Guide](docs/protocols/protocol-adapters.md)** — ACP, AP2, UAP, and x402 mapping specifications.
+- **[Current State](docs/engineering/current-state.md)** & **[Known Limitations](docs/engineering/known-limitations.md)** — Empirically verified workspace status and operational boundaries.
+- **[Gap Register](docs/engineering/gap-register.md)** & **[Gap-Closure Report](docs/engineering/gap-closure-report.md)** — Complete `F-01`–`F-38` evidence, `ESC-01`–`ESC-09` escalations, and Hypothesis statistics.
+- **[Architecture Decision Records (ADRs)](docs/decisions/)** — Accepted architectural choices:
+  - `ADR-0001`..`ADR-0007`: Modular monolith, integer money, observability access control, approval bindings, provider selection, multi-item single-merchant carts.
+  - `ADR-0008` (Accepted): Webhook replay identity from signed content, tenant from provider mappings only, per-provider webhook secrets.
+  - `ADR-0009` (Accepted): Client IP from the transport peer and configured trusted proxies.
+  - `ADR-0010` (Accepted): Standards-based token authentication (PyJWT, DPoP RFC 9449, development-only API keys).
+  - `ADR-0011` (Accepted): PostgreSQL as the shared state store for rate limits, emergency pause, checkout claims, and DPoP replay, with a measured Redis upgrade path for rate limits.
+  - `ADR-0012` (Accepted): Production serving with Uvicorn behind a TLS-terminating proxy, proxy headers disabled, non-root image, separate migrate step.
+  - `ADR-0013` (Accepted; amended for BUG-05): OpenAPI 3.2 contract generated from one declarative route table that also gates dispatch (404/405); `system/config`, `metrics`, and `security/sbom` bearer-authenticated.
+  - `ADR-0014` (Accepted): W3C Trace Context trace IDs (32-hex `x-trace-id`), bounded tracer buffer, and OTLP export through an optional `otel` extra.
+  - `ADR-0015` (Accepted; `ESC-04` open): JEV decision engine with proposed response schema; advisory output combined after policy and never less restrictive than policy alone.
+  - `ADR-0016` (Accepted; amended for BUG-06 Option A; `ESC-05`/`ESC-06` open): Protocol adapter realignment: ACP `2026-04-17` checkout sessions, AP2 `v0.2` verification via `PyJWT[crypto]` `ES256`/`ES384` + per-tenant `AGENTPAY_AP2_TRUST_ANCHORS`, x402 `v2` codec with unmapped assets rejected, UAP labelled `experimental internal format`.
+  - `ADR-0017` (Accepted; `ESC-07`/`ESC-08` open): Real-world data sources: SIX ISO 4217 Amendment 180 snapshot, provider fixtures from test mode, Open Prices loader with no ODbL data committed, and published-source injection corpus.
+  - `ADR-0018` (Accepted; amended for BUG-06 Option A): Dependency register (`PyJWT[crypto]`, `uvicorn`, `jsonschema`, optional `otel` extra; no `ap2.sdk`), and `StripeTestModeProvider` over stdlib HTTPS through the SSRF filter.
+- **[Protocol Adapter Specs](docs/protocols/protocol-adapters.md)** — Overview plus [`acp.md`](docs/protocols/acp.md), [`ap2.md`](docs/protocols/ap2.md), [`x402.md`](docs/protocols/x402.md), and [`uap.md`](docs/protocols/uap.md).
+- **[OWASP ASVS 5.0.0 Mapping](docs/security/asvs-5.0.0-mapping.md)** — Authoritative 17-chapter ASVS 5.0.0 verification mapping (with [`security/asvs/verification.yaml`](security/asvs/verification.yaml) and [`security/asvs/exceptions.md`](security/asvs/exceptions.md)).
 - **[Threat Model & Attack Surface](docs/threat-model/threat-model.md)** — STRIDE threat analysis.
-- **[Autonomous Audit Report](docs/security/autonomous-audit-report.md)** — Section 177 threat harness verification.
-- **[Standards Matrix](docs/security/standards-matrix.md)** — Honest mapping of designed, aligned, and tested standards.
+- **[Standards Matrix](docs/security/standards-matrix.md)** — Honest mapping of designed, aligned, and tested standards (including OWASP Agentic `ASI01`–`ASI10`).
 - **[Webhook Verification Specification](docs/security/webhook-verification.md)** — Raw-byte HMAC contracts, replay protection, and key rotation.
 - **[Release Verification Gates](docs/operations/release-gates.md)** — Exact verification gates and stop conditions.
 - **[Incident Runbook](docs/operations/incident-runbook.md)** — Emergency pause procedures and triage.

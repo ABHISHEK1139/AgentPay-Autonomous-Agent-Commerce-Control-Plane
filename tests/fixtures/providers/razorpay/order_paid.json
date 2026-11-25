@@ -1,0 +1,67 @@
+{
+  "entity": "event",
+  "account_id": "acc_sample_merchant_01",
+  "event": "order.paid",
+  "contains": [
+    "order",
+    "payment"
+  ],
+  "payload": {
+    "order": {
+      "entity": {
+        "id": "order_sample_paid_01",
+        "entity": "order",
+        "amount": 299900,
+        "amount_paid": 299900,
+        "amount_due": 0,
+        "currency": "INR",
+        "receipt": "rcpt_order_sample_01",
+        "offer_id": null,
+        "status": "paid",
+        "attempts": 1,
+        "notes": {
+          "tenant_id": "tenant_01"
+        },
+        "created_at": 1716982400
+      }
+    },
+    "payment": {
+      "entity": {
+        "id": "pay_sample_order_paid_01",
+        "entity": "payment",
+        "amount": 299900,
+        "currency": "INR",
+        "status": "captured",
+        "order_id": "order_sample_paid_01",
+        "invoice_id": null,
+        "international": false,
+        "method": "card",
+        "amount_refunded": 0,
+        "refund_status": null,
+        "captured": true,
+        "description": "AgentPay Order Paid",
+        "card_id": "card_sample_01",
+        "bank": null,
+        "wallet": null,
+        "vpa": null,
+        "email": null,
+        "contact": null,
+        "notes": {
+          "tenant_id": "tenant_01"
+        },
+        "fee": 5998,
+        "tax": 915,
+        "error_code": null,
+        "error_description": null,
+        "error_source": null,
+        "error_step": null,
+        "error_reason": null,
+        "acquirer_data": {
+          "auth_code": "654321"
+        },
+        "created_at": 1716982405
+      }
+    }
+  },
+  "created_at": 1716982405
+}

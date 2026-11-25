@@ -63,10 +63,11 @@ _CURRENCIES: Final[tuple[CurrencyInfo, ...]] = (
     CurrencyInfo(code="CZK", exponent=2, numeric_code="203", name="Czech Koruna"),
     CurrencyInfo(code="HUF", exponent=2, numeric_code="348", name="Hungarian Forint"),
     CurrencyInfo(code="RON", exponent=2, numeric_code="946", name="Romanian Leu"),
-    CurrencyInfo(code="BGN", exponent=2, numeric_code="975", name="Bulgarian Lev"),
     CurrencyInfo(code="EGP", exponent=2, numeric_code="818", name="Egyptian Pound"),
     CurrencyInfo(code="KES", exponent=2, numeric_code="404", name="Kenyan Shilling"),
     CurrencyInfo(code="NGN", exponent=2, numeric_code="566", name="Nigerian Naira"),
+    # Documented exception under ESC-07: ISO 4217 Table A.1 defines minor units as N.A.,
+    # but retained with synthetic exponent 2 for test purposes (test_money.py:55).
     CurrencyInfo(code="XTS", exponent=2, numeric_code="963", name="Testing Currency Code"),
     # Exponent 3: three-decimal currencies
     CurrencyInfo(code="KWD", exponent=3, numeric_code="414", name="Kuwaiti Dinar"),

@@ -4,6 +4,7 @@ from dataclasses import dataclass, field
 from enum import StrEnum
 from typing import Final
 
+from agentpay.domain.decision import Decision, DecisionRecommendation
 from agentpay.domain.errors import InvalidPolicyInputError
 from agentpay.domain.money import Money
 
@@ -183,3 +184,57 @@ class SpendingPolicyEngine:
         if decision is PolicyDecision.ALLOW:
             return PolicyEvaluationResult.allow(policy_version)
         return PolicyEvaluationResult(decision, policy_version, tuple(reasons))
+
+
+def combine_with_advisory(
+    policy: PolicyEvaluationResult, advisory: Decision | None
+) -> PolicyEvaluationResult:
+    """Combines a deterministic policy evaluation with advisory decision intelligence (ADR-0015).
+
+    The policy engine is the sole authority (§2.2, §18). Advisory decisions can only tighten policy,
+    never loosen it (monotonic with respect to decision severity).
+    """
+    if advisory is None:
+        return policy
+
+    # Map advisory to policy decision and reason code
+    if advisory.fallback:
+        mapped_rec = advisory.recommendation
+        if mapped_rec is DecisionRecommendation.DENY:
+            mapped_decision = PolicyDecision.DENY
+        else:
+            mapped_decision = PolicyDecision.REVIEW
+        reason_code = "ADVISORY_FALLBACK"
+        reason_msg = "Advisory decision engine fallback; human review required."
+    else:
+        rec = advisory.recommendation
+        if rec is DecisionRecommendation.ALLOW:
+            mapped_decision = PolicyDecision.ALLOW
+            reason_code = None
+            reason_msg = ""
+        elif rec is DecisionRecommendation.REVIEW:
+            mapped_decision = PolicyDecision.REVIEW
+            reason_code = "ADVISORY_REVIEW"
+            reason_msg = "Advisory decision engine recommended human review."
+        elif rec is DecisionRecommendation.ESCALATE:
+            mapped_decision = PolicyDecision.REVIEW
+            reason_code = "ADVISORY_ESCALATE"
+            reason_msg = "Advisory decision engine recommended human review (escalation)."
+        else:
+            mapped_decision = PolicyDecision.DENY
+            reason_code = "ADVISORY_DENY"
+            reason_msg = "Advisory decision engine recommended rejection."
+
+    if decision_severity(mapped_decision) <= decision_severity(policy.decision):
+        return policy
+
+    if reason_code is None:
+        reason_code = "ADVISORY_OVERRIDE"
+        reason_msg = "Advisory decision engine escalated policy decision."
+
+    new_reason = PolicyReason(code=reason_code, message=reason_msg)
+    return PolicyEvaluationResult(
+        decision=mapped_decision,
+        policy_version=policy.policy_version,
+        reasons=(*policy.reasons, new_reason),
+    )

@@ -7,7 +7,21 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+_No unreleased changes since `v0.1.0`._
+
+## [0.1.0] - 2026-11-25
+
+> **Release history:** `0.1.0` initial scaffold (`2026-10-11`, preserved below) → public release tag `v0.1.0` (`2026-11-25`).
+
 ### Added
+- **Gap-Closure Hardening & Accepted Architecture Decisions (`ADR-0008`–`ADR-0018`, `F-01`–`F-38`)**:
+  - **OIDC/JWT & DPoP Authentication (`ADR-0010`, `F-10`)**: `JwtTokenValidator` (`PyJWT[crypto]`, SSRF-filtered JWKS, `RS256`/`PS256`/`ES256`/`EdDSA` allowlist), RFC 9449 DPoP sender-constrained proofs (`dpop_proof_jtis` table), `<= 900s` production agent lifetime cap, `<= 5s` cross-replica revocation, and `AGENTPAY_ALLOW_API_KEYS_IN_PRODUCTION` fail-closed guard.
+  - **Shared PostgreSQL State & Serving (`ADR-0011`, `ADR-0012`, `F-09`, `F-14`, `F-22`, `F-27`)**: Alembic migrations `0008_webhook_replay_identity` & `0009_shared_state_and_protocol_sessions`, `SqlAlchemyRateLimiter`, DB-backed emergency pause with configurable TTL cache (`SqlAlchemyEmergencyPauseRepository`), atomic `CartRepository.claim_for_checkout`, `AsgiServingApp` (concurrency limit 503, body read timeout 408, `asyncio.to_thread`, graceful lifespan drain), `ReadinessService` (`GET /api/v1/ready`, `GET /ready`), `agentpay migrate`, `FileMountSecretProvider`, `Dockerfile`, and `scripts/restore_drill.py`.
+  - **OpenAPI 3.2.0 Contract & Route Table (`ADR-0013`, `F-11`, `F-21`)**: Declarative `ROUTES` table (`apps/api/src/agentpay/api/routes.py`) gating 404/405 dispatch and generating `docs/api/openapi.json` validated against vendored OAS 3.2 schemas; bearer auth enforced on `/api/v1/system/config`, `/api/v1/metrics`, and `/api/v1/security/sbom`.
+  - **Observability, Redaction & OTLP Export (`ADR-0014`, `F-13`, `F-26`)**: W3C `traceparent` parser (`parse_traceparent`), 2,048-span `Tracer` ring buffer, `redaction.py`, JSON structured logging, and optional `otel` OTLP HTTP exporter (`otlp_export.py`).
+  - **JEV Decision Intelligence & Prompt Injection Corpus (`ADR-0015`, `ADR-0017`, `F-24`, `F-25`)**: `JEVDecisionEngine` + `combine_with_advisory` deterministic policy priority, persistent model-gateway thread pool, hash-only injection audit, and `tests/fixtures/injection/corpus_v1.json`.
+  - **Protocol Realignment (`ADR-0016`, `F-05`, `F-12`)**: ACP `2026-04-17` checkout sessions (`/api/v1/acp/checkout_sessions*`), AP2 `v0.2` mandate verification (`Ap2MandateVerifier` using `PyJWT[crypto]` `ES256`/`ES384` + per-tenant `AGENTPAY_AP2_TRUST_ANCHORS` per `BUG-06 Option A`), x402 `v2` codec & SSRF-pinned facilitator (`AGENTPAY_X402_ASSET_MAP={}` fail-closed default `ESC-05`), and UAP labelled `experimental internal format` (`ESC-06`).
+  - **Real-World Data, Providers & Supply Chain (`ADR-0017`, `ADR-0018`, `F-18`, `F-34`)**: `StripeTestModeProvider` (live-key rejection, `open_pinned_connection`, derived idempotency keys), SIX ISO 4217 Amendment 180 snapshot (`BGN` removed), provider webhook fixtures, `open_data_loader.py` + synthetic Open Prices fixture, ASVS 5.0.0 mapping (`docs/security/asvs-5.0.0-mapping.md`), CycloneDX 1.7 SBOM (59 components) + SLSA 1.2 provenance, and Properties 1–38 + differential runtime parity (`test_duplicate_runtime_parity.py`).
 - **Multi-Item Cart Checkout (ADR-0006, §38, §41, §44)**: `Cart` domain aggregate (single-merchant,
   merge/remove/lifecycle invariants), tenant-scoped `CartRepository` port with in-memory and
   SQLAlchemy 2.0 implementations, and Alembic migration `0005_add_cart_tables` (`carts`, `cart_items`).
@@ -35,9 +49,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - **Domain Error `TOOL_EXECUTION_UNAVAILABLE`**: fail-closed `ToolExecutionUnavailableError` for registered-but-unimplemented tools, mapped to HTTP 501 with guidance to the canonical action/approval endpoints.
 
 ### Changed
-- Verified gate counts refreshed: 972 Python tests passing (3 opt-in skips), mypy clean across
-  200 source files, ruff clean across 219 files, 7 web tests passing.
+- Verified gate counts refreshed (2026-11-25, Milestone M2d): **1417 Python tests passing** (8 opt-in skips), **90 Hypothesis property tests passing** (Properties 1–38), `mypy --strict` clean across **374 source files**, `ruff format --check .` & `ruff check .` & `ruff check --select S .` clean across **393 files**, **9 web tests passing**, **27/27 live TCP socket E2E tests passing**, **17/17 adversarial stress suites passing**, and **CycloneDX 1.7 SBOM (59 components) + SLSA 1.2 provenance verified**.
 - Approval binding is now 9 fields (`agent_id` added; ADR-0007 supersedes ADR-0004's list).
+- Client IP resolution enforced via `ClientIpResolver` and `AGENTPAY_TRUSTED_PROXIES` (`ADR-0009`, `F-04`).
+- Webhook replay identity binds strictly to signed content with isolated rotating secrets and `200 DUPLICATE` / `202 QUARANTINED` responses (`ADR-0008`, `F-01`–`F-03`, `F-08`, `F-19`, `F-20`, `F-29`–`F-31`).
 
 ### Fixed
 - **Full Codebase Security Hardening (2026-11-09)**: protocol handlers no longer auto-provision
@@ -64,7 +79,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - **B-CART-01 (HIGH)**: Two concurrent checkouts of the same ACTIVE cart with distinct idempotency keys could both pass the ACTIVE-cart check and reach the payment pipeline (duplicate payment, duplicate orders, and a lost inventory reservation update). Cart checkout is now serialized by process-local striped per-`(tenant, cart)` locks spanning decision → reservation → payment → `CHECKED_OUT` in both `execute_cart_purchase` and `execute_approved_cart_purchase`; the loser observes `CHECKED_OUT` and fails closed. Regression tests: deterministic lock-contract test, 3-round barrier race with injected decision latency, and a same-key concurrent replay test that must yield one payment. Multi-process deployments still require a database-level cart claim (recorded in Known Limitations).
 - **B-API-03 (LOW)**: `/openapi.json` and `/.well-known/agent-commerce` now publish the cart surface (`POST /agent/carts`, `GET /agent/carts/{cart_id}`, `POST /agent/carts/{cart_id}/items`, `POST /agent/carts/{cart_id}/items/remove`, `POST /agent/checkout`, plus `commerce.carts` / `commerce.cart_checkout` discovery keys), with contract assertions in `test_api_cart.py` (§13, §38).
 
-## [0.1.0] - 2026-10-11
+## [0.1.0] - 2026-10-11 (Initial Scaffold)
 
 ### Added
 - **Production CLI & Server Runner**:

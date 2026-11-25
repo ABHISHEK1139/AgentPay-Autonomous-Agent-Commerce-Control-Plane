@@ -219,7 +219,7 @@ Regional failover operations emit high-severity audit records:
 ---
 
 ## 9. Related References & Runbooks
-- [02-emergency-kill-switch-runbook.md](file:///docs/runbooks/02-emergency-kill-switch-runbook.md) — Emergency kill switch operation.
-- [03-payment-timeout-reconciliation-runbook.md](file:///docs/runbooks/03-payment-timeout-reconciliation-runbook.md) — Payment reconciliation.
-- [04-audit-chain-tamper-recovery-runbook.md](file:///docs/runbooks/04-audit-chain-tamper-recovery-runbook.md) — Audit chain recovery.
-- [docs/operations/backup-restore.md](file:///docs/operations/backup-restore.md) — Backup and point-in-time recovery standards.
+- [02-emergency-kill-switch-runbook.md](02-emergency-kill-switch-runbook.md) — Emergency kill switch operation.
+- [03-payment-timeout-reconciliation-runbook.md](03-payment-timeout-reconciliation-runbook.md) — Payment reconciliation.
+- [04-audit-chain-tamper-recovery-runbook.md](04-audit-chain-tamper-recovery-runbook.md) — Audit chain recovery.
+- [docs/operations/backup-restore.md](../operations/backup-restore.md) — Backup and point-in-time recovery standards.

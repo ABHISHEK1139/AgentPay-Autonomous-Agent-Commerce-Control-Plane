@@ -1,11 +1,17 @@
 """Milestone 1 Empirical Adversarial Cryptographic Verification Harness (§61, AP-001, AP-002).
 
+Updated for G1 security contracts (F-01, F-02, ADR-0008):
+- Razorpay payloads carry signed ``created_at`` freshness timestamps and replay keys derive from
+  ``{event}:{entity_id}:{created_at}`` (F-02); duplicate deliveries return 200 ``DUPLICATE`` (ADR-0008).
+- Stripe malformed/non-numeric signature timestamps fail closed with HTTP 401
+  ``INVALID_WEBHOOK_SIGNATURE`` (F-01, F-02).
+
 Exhaustively verifies cryptographic and fail-closed contracts across payment webhook endpoints:
 - Probe 1: Forged & Corrupted Signatures (bit flips, 1-byte mutations, empty/whitespace signatures, invalid hex on Razorpay and Stripe)
 - Probe 2: Cross-Endpoint Signature Spoofing (Razorpay -> Stripe route, Stripe -> Razorpay route, header cross-pollution)
 - Probe 3: Raw-Byte Integrity & Wire Fidelity (compact vs pretty JSON, whitespace mutations, key-ordering changes)
 - Probe 4: Stripe Timestamp Freshness & Multi-Signature Secret Rotation (>300s past, >30s future, malformed ts, secret rotation)
-- Probe 5: Razorpay Timestamp Neutrality & Replay Protection (omitted timestamp, stale timestamp, non-numeric timestamp ignored, replay rejected)
+- Probe 5: Razorpay Timestamp Neutrality & Replay Protection (omitted header timestamp, stale/non-numeric header ignored with valid created_at, stale created_at rejected, replay deduplicated)
 """
 
 from __future__ import annotations
@@ -472,10 +478,13 @@ def probe_raw_byte_integrity() -> dict[str, Any]:
     rzp_secret = app.razorpay_webhook_secret
     stripe_secret = app.stripe_webhook_secret
 
+    ts_now = int(time.time())
+
     # Base dictionary
     rzp_dict = {
         "event": "payment.captured",
         "id": "evt_raw_rzp_01",
+        "created_at": ts_now,
         "payload": {
             "payment": {
                 "entity": {
@@ -502,8 +511,8 @@ def probe_raw_byte_integrity() -> dict[str, Any]:
         )
 
     # 2. Razorpay: Sign pretty, send pretty -> 200 PROCESSED
-    # Use different event ID to avoid replay conflict
-    rzp_dict_pretty = dict(rzp_dict, id="evt_raw_rzp_pretty_01")
+    # Use distinct created_at so replay_key ({event}:{entity_id}:{created_at}) is fresh (F-02)
+    rzp_dict_pretty = dict(rzp_dict, id="evt_raw_rzp_pretty_01", created_at=ts_now - 1)
     pretty_bytes_2 = json.dumps(rzp_dict_pretty, indent=4).encode("utf-8")
     pretty_sig_2 = hmac.new(rzp_secret.encode("utf-8"), pretty_bytes_2, hashlib.sha256).hexdigest()
 
@@ -742,7 +751,7 @@ def probe_stripe_timestamp_freshness_and_rotation() -> dict[str, Any]:
             f"Stripe future skew 1 hour returned {r4.status_code}, expected 401 EXPIRED_WEBHOOK_TIMESTAMP"
         )
 
-    # 5. Malformed non-numeric timestamp: t=bogus_ts -> 400 INVALID_WEBHOOK_TIMESTAMP
+    # 5. Malformed non-numeric timestamp: t=bogus_ts -> 401 INVALID_WEBHOOK_SIGNATURE (F-01, F-02)
     r5 = client.request(
         "POST",
         "/api/v1/webhooks/stripe",
@@ -752,9 +761,9 @@ def probe_stripe_timestamp_freshness_and_rotation() -> dict[str, Any]:
         json_body=base_payload,
         auth=False,
     )
-    if r5.status_code != 400 or r5.body.get("error", {}).get("code") != "INVALID_WEBHOOK_TIMESTAMP":
+    if r5.status_code != 401 or r5.body.get("error", {}).get("code") != "INVALID_WEBHOOK_SIGNATURE":
         violations.append(
-            f"Stripe non-numeric timestamp returned {r5.status_code}, expected 400 INVALID_WEBHOOK_TIMESTAMP"
+            f"Stripe non-numeric timestamp returned {r5.status_code} ({r5.body}), expected 401 INVALID_WEBHOOK_SIGNATURE"
         )
 
     # 6. Valid past timestamp: 290s past (within 300s window) -> 200 PROCESSED
@@ -865,18 +874,20 @@ def probe_stripe_timestamp_freshness_and_rotation() -> dict[str, Any]:
 # PROBE 5: Razorpay Timestamp Neutrality & Replay Protection
 # ---------------------------------------------------------------------------
 def probe_razorpay_timestamp_neutrality() -> dict[str, Any]:
-    """Verify Razorpay route succeeds without requiring any timestamp header, and ignores stale timestamps.
+    """Verify Razorpay ignores unsigned x-webhook-timestamp headers while enforcing signed created_at (F-02, ADR-0008).
 
-    Also verifies that replay defense remains active for duplicate delivery of the same event ID.
+    Also verifies that replay defense deduplicates identical signed deliveries (200 DUPLICATE).
     """
     app, client, _ = _seed_test_env()
     violations: list[str] = []
 
     rzp_secret = app.razorpay_webhook_secret
+    ts_now = int(time.time())
 
     base_payload = {
         "event": "payment.captured",
         "id": "evt_rzp_neutral_01",
+        "created_at": ts_now,
         "payload": {
             "payment": {
                 "entity": {
@@ -889,23 +900,23 @@ def probe_razorpay_timestamp_neutrality() -> dict[str, Any]:
         },
     }
 
-    # 1. Successful verification with completely omitted timestamp header
+    # 1. Successful verification with completely omitted x-webhook-timestamp header
     r1 = client.post_razorpay_webhook(base_payload, secret=rzp_secret)
     if r1.status_code != 200 or r1.body.get("status") != "PROCESSED":
         violations.append(
-            f"Razorpay omitted timestamp header returned {r1.status_code}, expected 200 PROCESSED"
+            f"Razorpay omitted timestamp header returned {r1.status_code} ({r1.body}), expected 200 PROCESSED"
         )
 
-    # 2. Replay of identical event_id must fail closed with 409 WEBHOOK_REPLAY_DETECTED
+    # 2. Replay of identical signed event must deduplicate with 200 DUPLICATE (ADR-0008)
     r2 = client.post_razorpay_webhook(base_payload, secret=rzp_secret)
-    if r2.status_code != 409 or r2.body.get("error", {}).get("code") != "WEBHOOK_REPLAY_DETECTED":
+    if r2.status_code != 200 or r2.body.get("status") != "DUPLICATE":
         violations.append(
-            f"Razorpay duplicate event delivery returned {r2.status_code}, expected 409 WEBHOOK_REPLAY_DETECTED"
+            f"Razorpay duplicate event delivery returned {r2.status_code} ({r2.body}), expected 200 DUPLICATE"
         )
 
-    # 3. Successful verification even if caller supplies a timestamp from 10 days ago
-    p3 = dict(base_payload, id="evt_rzp_neutral_stale_ts")
-    stale_ts = str(int(time.time()) - 864000)  # 10 days in past
+    # 3. Successful verification even if caller supplies a stale x-webhook-timestamp header (10 days ago)
+    p3 = dict(base_payload, id="evt_rzp_neutral_stale_ts", created_at=ts_now - 1)
+    stale_ts = str(ts_now - 864000)  # 10 days in past
     r3 = client.post_razorpay_webhook(
         p3,
         secret=rzp_secret,
@@ -916,9 +927,9 @@ def probe_razorpay_timestamp_neutrality() -> dict[str, Any]:
             f"Razorpay with 10-day stale x-webhook-timestamp returned {r3.status_code}, expected 200 PROCESSED"
         )
 
-    # 4. Successful verification even if caller supplies a future timestamp (10 days ahead)
-    p4 = dict(base_payload, id="evt_rzp_neutral_future_ts")
-    future_ts = str(int(time.time()) + 864000)
+    # 4. Successful verification even if caller supplies a future x-webhook-timestamp header (10 days ahead)
+    p4 = dict(base_payload, id="evt_rzp_neutral_future_ts", created_at=ts_now - 2)
+    future_ts = str(ts_now + 864000)
     r4 = client.post_razorpay_webhook(
         p4,
         secret=rzp_secret,
@@ -929,8 +940,8 @@ def probe_razorpay_timestamp_neutrality() -> dict[str, Any]:
             f"Razorpay with future x-webhook-timestamp returned {r4.status_code}, expected 200 PROCESSED"
         )
 
-    # 5. Successful verification even if caller supplies a non-numeric timestamp header
-    p5 = dict(base_payload, id="evt_rzp_neutral_garbage_ts")
+    # 5. Successful verification even if caller supplies a non-numeric x-webhook-timestamp header
+    p5 = dict(base_payload, id="evt_rzp_neutral_garbage_ts", created_at=ts_now - 3)
     r5 = client.post_razorpay_webhook(
         p5,
         secret=rzp_secret,
@@ -941,11 +952,19 @@ def probe_razorpay_timestamp_neutrality() -> dict[str, Any]:
             f"Razorpay with non-numeric x-webhook-timestamp returned {r5.status_code}, expected 200 PROCESSED"
         )
 
+    # 6. Signed created_at >86400s old must fail closed with 401 EXPIRED_WEBHOOK_TIMESTAMP (F-02)
+    p6 = dict(base_payload, id="evt_rzp_expired_created_at", created_at=ts_now - 86405)
+    r6 = client.post_razorpay_webhook(p6, secret=rzp_secret)
+    if r6.status_code != 401 or r6.body.get("error", {}).get("code") != "EXPIRED_WEBHOOK_TIMESTAMP":
+        violations.append(
+            f"Razorpay with expired created_at returned {r6.status_code} ({r6.body}), expected 401 EXPIRED_WEBHOOK_TIMESTAMP"
+        )
+
     return {
         "probe": "probe_razorpay_timestamp_neutrality",
         "passed": len(violations) == 0,
         "violations": violations,
-        "tests_run": 5,
+        "tests_run": 6,
     }
 
 

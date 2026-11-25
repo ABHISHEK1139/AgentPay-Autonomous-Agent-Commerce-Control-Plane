@@ -1,9 +1,14 @@
 """Milestone 1 Empirical Tenant Isolation & Mapping Integrity Stress Harness (§49, §50, §51, AP-001, AP-002).
 
+Updated for G1 security contracts (F-02, F-03, ADR-0008):
+- Razorpay webhook payloads carry signed ``created_at`` freshness timestamps (F-02).
+- Unmapped or tenant-mismatched webhook deliveries are quarantined with HTTP 202
+  ``QUARANTINED`` and ``SECURITY_ALERT`` audit logging rather than mutating state (F-03, ADR-0008).
+
 Exhaustively probes:
 1. Probe 1: Elimination of `tenant_01` fallback in adapters, API routes, and background reconciliation.
-2. Probe 2: Unmapped provider payment ID quarantine (HTTP 422, zero mutations, SYSTEM security alert).
-3. Probe 3: Cross-tenant spoofing and hostile tenant injection rejection.
+2. Probe 2: Unmapped provider payment ID quarantine (HTTP 202 QUARANTINED, zero mutations, SYSTEM security alert).
+3. Probe 3: Cross-tenant spoofing and hostile tenant injection quarantine (HTTP 202 QUARANTINED, zero mutations).
 4. Probe 4: Stored mapping correctness under legitimate purchase orchestration and multi-tenant isolation.
 """
 
@@ -196,6 +201,7 @@ def probe_elimination_of_tenant_01_fallback() -> dict[str, Any]:
     # Send a validly signed Razorpay webhook for an unmapped payment without tenant_id
     rzp_payload = {
         "event": "payment.captured",
+        "created_at": int(time.time()),
         "payload": {
             "payment": {
                 "entity": {
@@ -209,13 +215,13 @@ def probe_elimination_of_tenant_01_fallback() -> dict[str, Any]:
         },
     }
     resp_rzp = client.post_razorpay_webhook(rzp_payload)
-    if resp_rzp.status_code != 422:
+    if resp_rzp.status_code != 202:
         violations.append(
-            f"Razorpay webhook without tenant returned HTTP {resp_rzp.status_code}, expected 422 QUARANTINED"
+            f"Razorpay webhook without tenant returned HTTP {resp_rzp.status_code}, expected 202 QUARANTINED (F-03)"
         )
-    if resp_rzp.body.get("error", {}).get("code") != "UNRESOLVED_WEBHOOK_TRANSACTION":
+    if resp_rzp.body.get("status") != "QUARANTINED":
         violations.append(
-            f"Razorpay webhook returned error code {resp_rzp.body.get('error', {}).get('code')}, expected UNRESOLVED_WEBHOOK_TRANSACTION"
+            f"Razorpay webhook status was {resp_rzp.body.get('status')}, expected QUARANTINED (F-03)"
         )
 
     # Verify tenant_01 was NOT mutated
@@ -256,13 +262,13 @@ def probe_elimination_of_tenant_01_fallback() -> dict[str, Any]:
         },
     }
     resp_stripe = client.post_stripe_webhook(stripe_payload)
-    if resp_stripe.status_code != 422:
+    if resp_stripe.status_code != 202:
         violations.append(
-            f"Stripe webhook without tenant returned HTTP {resp_stripe.status_code}, expected 422 QUARANTINED"
+            f"Stripe webhook without tenant returned HTTP {resp_stripe.status_code}, expected 202 QUARANTINED (F-03)"
         )
-    if resp_stripe.body.get("error", {}).get("code") != "UNRESOLVED_WEBHOOK_TRANSACTION":
+    if resp_stripe.body.get("status") != "QUARANTINED":
         violations.append(
-            f"Stripe webhook returned error code {resp_stripe.body.get('error', {}).get('code')}, expected UNRESOLVED_WEBHOOK_TRANSACTION"
+            f"Stripe webhook status was {resp_stripe.body.get('status')}, expected QUARANTINED (F-03)"
         )
 
     order_after_stripe = env["order_repo"].get("tenant_01", "ord_test_01")
@@ -285,13 +291,13 @@ def probe_elimination_of_tenant_01_fallback() -> dict[str, Any]:
         },
         tenant_id="",  # Explicitly omitted tenant
     )
-    if resp_generic.status_code != 422:
+    if resp_generic.status_code != 202:
         violations.append(
-            f"Generic webhook without tenant returned HTTP {resp_generic.status_code}, expected 422 QUARANTINED"
+            f"Generic webhook without tenant returned HTTP {resp_generic.status_code}, expected 202 QUARANTINED (F-03)"
         )
-    if resp_generic.body.get("error", {}).get("code") != "UNRESOLVED_WEBHOOK_TRANSACTION":
+    if resp_generic.body.get("status") != "QUARANTINED":
         violations.append(
-            f"Generic webhook returned error code {resp_generic.body.get('error', {}).get('code')}, expected UNRESOLVED_WEBHOOK_TRANSACTION"
+            f"Generic webhook status was {resp_generic.body.get('status')}, expected QUARANTINED (F-03)"
         )
 
     order_after_generic = env["order_repo"].get("tenant_01", "ord_test_01")
@@ -316,7 +322,7 @@ def probe_elimination_of_tenant_01_fallback() -> dict[str, Any]:
 # Probe 2: Unmapped Provider Payment ID Quarantine
 # ===========================================================================
 def probe_unmapped_provider_payment_id_quarantine() -> dict[str, Any]:
-    """Verify HTTP 422 UNRESOLVED_WEBHOOK_TRANSACTION, zero mutations, and SYSTEM security alert."""
+    """Verify HTTP 202 QUARANTINED, zero mutations, and SYSTEM security alert (F-02, F-03, ADR-0008)."""
     log("[->] Executing Probe 2 (Unmapped Provider Payment ID Quarantine)...")
     violations: list[str] = []
 
@@ -330,6 +336,7 @@ def probe_unmapped_provider_payment_id_quarantine() -> dict[str, Any]:
     unmapped_rzp_id = "pay_unknown_rzp_999"
     rzp_payload = {
         "event": "payment.captured",
+        "created_at": int(time.time()),
         "payload": {
             "payment": {
                 "entity": {
@@ -342,16 +349,16 @@ def probe_unmapped_provider_payment_id_quarantine() -> dict[str, Any]:
         },
     }
     resp_rzp = client.post_razorpay_webhook(rzp_payload)
-    if resp_rzp.status_code != 422:
+    if resp_rzp.status_code != 202:
         violations.append(
-            f"Unmapped Razorpay payment returned HTTP {resp_rzp.status_code}, expected 422"
+            f"Unmapped Razorpay payment returned HTTP {resp_rzp.status_code}, expected 202 (F-03)"
         )
-    if resp_rzp.body.get("error", {}).get("code") != "UNRESOLVED_WEBHOOK_TRANSACTION":
+    if resp_rzp.body.get("status") != "QUARANTINED":
         violations.append(
-            f"Unmapped Razorpay payment code was '{resp_rzp.body.get('error', {}).get('code')}', expected UNRESOLVED_WEBHOOK_TRANSACTION"
+            f"Unmapped Razorpay status was '{resp_rzp.body.get('status')}', expected QUARANTINED (F-03)"
         )
-    if resp_rzp.body.get("error", {}).get("details", {}).get("status") != "QUARANTINED":
-        violations.append("Unmapped Razorpay details.status was not QUARANTINED")
+    if not resp_rzp.body.get("event_record_id"):
+        violations.append("Unmapped Razorpay response missing event_record_id")
 
     # 2.2 Stripe with unmapped ID
     unmapped_stripe_id = "pi_unknown_stripe_888"
@@ -368,16 +375,14 @@ def probe_unmapped_provider_payment_id_quarantine() -> dict[str, Any]:
         },
     }
     resp_stripe = client.post_stripe_webhook(stripe_payload)
-    if resp_stripe.status_code != 422:
+    if resp_stripe.status_code != 202:
         violations.append(
-            f"Unmapped Stripe payment returned HTTP {resp_stripe.status_code}, expected 422"
+            f"Unmapped Stripe payment returned HTTP {resp_stripe.status_code}, expected 202 (F-03)"
         )
-    if resp_stripe.body.get("error", {}).get("code") != "UNRESOLVED_WEBHOOK_TRANSACTION":
+    if resp_stripe.body.get("status") != "QUARANTINED":
         violations.append(
-            f"Unmapped Stripe payment code was '{resp_stripe.body.get('error', {}).get('code')}', expected UNRESOLVED_WEBHOOK_TRANSACTION"
+            f"Unmapped Stripe status was '{resp_stripe.body.get('status')}', expected QUARANTINED (F-03)"
         )
-    if resp_stripe.body.get("error", {}).get("details", {}).get("status") != "QUARANTINED":
-        violations.append("Unmapped Stripe details.status was not QUARANTINED")
 
     # 2.3 Generic with unmapped ID
     unmapped_generic_id = "pay_unknown_generic_777"
@@ -389,13 +394,13 @@ def probe_unmapped_provider_payment_id_quarantine() -> dict[str, Any]:
         },
         tenant_id="",
     )
-    if resp_generic.status_code != 422:
+    if resp_generic.status_code != 202:
         violations.append(
-            f"Unmapped generic payment returned HTTP {resp_generic.status_code}, expected 422"
+            f"Unmapped generic payment returned HTTP {resp_generic.status_code}, expected 202 (F-03)"
         )
-    if resp_generic.body.get("error", {}).get("code") != "UNRESOLVED_WEBHOOK_TRANSACTION":
+    if resp_generic.body.get("status") != "QUARANTINED":
         violations.append(
-            f"Unmapped generic payment code was '{resp_generic.body.get('error', {}).get('code')}', expected UNRESOLVED_WEBHOOK_TRANSACTION"
+            f"Unmapped generic status was '{resp_generic.body.get('status')}', expected QUARANTINED (F-03)"
         )
 
     # 2.4 Verify Zero Mutations across orders, payments, and inventory
@@ -438,6 +443,7 @@ def probe_unmapped_provider_payment_id_quarantine() -> dict[str, Any]:
         p_id = f"pay_burst_unmapped_{thread_idx}"
         p_load = {
             "event": "payment.captured",
+            "created_at": int(time.time()),
             "payload": {
                 "payment": {
                     "entity": {
@@ -456,9 +462,9 @@ def probe_unmapped_provider_payment_id_quarantine() -> dict[str, Any]:
         futures = [executor.submit(send_unmapped_burst, i) for i in range(20)]
         results = [f.result() for f in concurrent.futures.as_completed(futures)]
 
-    non_422 = [sc for sc in results if sc != 422]
-    if non_422:
-        concurrent_violations.append(f"Concurrent burst had non-422 responses: {non_422}")
+    non_202 = [sc for sc in results if sc != 202]
+    if non_202:
+        concurrent_violations.append(f"Concurrent burst had non-202 responses: {non_202}")
 
     violations.extend(concurrent_violations)
 
@@ -495,6 +501,7 @@ def probe_cross_tenant_spoofing() -> dict[str, Any]:
     # Attacker asserts Tenant B (tenant_bravo) via X-Tenant-Id header for Tenant A's transaction
     rzp_attack_payload = {
         "event": "payment.captured",
+        "created_at": int(time.time()),
         "payload": {
             "payment": {
                 "entity": {
@@ -511,15 +518,9 @@ def probe_cross_tenant_spoofing() -> dict[str, Any]:
         rzp_attack_payload,
         headers={"x-tenant-id": "tenant_bravo"},  # Hostile tenant injection in header
     )
-    if resp_hdr_attack.status_code != 400:
+    if resp_hdr_attack.status_code != 202 or resp_hdr_attack.body.get("status") != "QUARANTINED":
         violations.append(
-            f"Cross-tenant header spoofing returned HTTP {resp_hdr_attack.status_code}, expected 400"
-        )
-    err_code = resp_hdr_attack.body.get("error", {}).get("code", "")
-    err_msg = str(resp_hdr_attack.body.get("error", {}).get("message", ""))
-    if "CROSS_TENANT" not in err_code and "CrossTenantAccessError" not in err_msg:
-        violations.append(
-            f"Cross-tenant header spoofing did not raise CrossTenantAccessError: {resp_hdr_attack.body}"
+            f"Cross-tenant header spoofing returned HTTP {resp_hdr_attack.status_code} ({resp_hdr_attack.body}), expected 202 QUARANTINED (F-03, ADR-0008)"
         )
 
     # 3.2 Verify Tenant A's state is completely unmutated
@@ -569,15 +570,12 @@ def probe_cross_tenant_spoofing() -> dict[str, Any]:
         stripe_attack_payload,
         headers={"x-tenant-id": "tenant_bravo"},
     )
-    if resp_stripe_attack.status_code != 400:
+    if (
+        resp_stripe_attack.status_code != 202
+        or resp_stripe_attack.body.get("status") != "QUARANTINED"
+    ):
         violations.append(
-            f"Stripe cross-tenant spoofing returned HTTP {resp_stripe_attack.status_code}, expected 400"
-        )
-    err_code_s = resp_stripe_attack.body.get("error", {}).get("code", "")
-    err_msg_s = str(resp_stripe_attack.body.get("error", {}).get("message", ""))
-    if "CROSS_TENANT" not in err_code_s and "CrossTenantAccessError" not in err_msg_s:
-        violations.append(
-            f"Stripe cross-tenant spoofing did not raise CrossTenantAccessError: {resp_stripe_attack.body}"
+            f"Stripe cross-tenant spoofing returned HTTP {resp_stripe_attack.status_code} ({resp_stripe_attack.body}), expected 202 QUARANTINED (F-03, ADR-0008)"
         )
 
     # Verify again that Tenant A's state remains intact
@@ -597,14 +595,10 @@ def probe_cross_tenant_spoofing() -> dict[str, Any]:
         },
         tenant_id="tenant_bravo",
     )
-    if resp_hijack.status_code not in (400, 422):
+    if resp_hijack.status_code != 202 or resp_hijack.body.get("status") != "QUARANTINED":
         violations.append(
-            f"Attempt ID hijacking across tenants returned HTTP {resp_hijack.status_code}, expected 400 or 422"
+            f"Attempt ID hijacking across tenants returned HTTP {resp_hijack.status_code} ({resp_hijack.body}), expected 202 QUARANTINED (F-03, ADR-0008)"
         )
-    if "CrossTenantAccessError" not in str(resp_hijack.body) and "not found" not in str(
-        resp_hijack.body
-    ):
-        violations.append(f"Hijack attempt did not fail closed: {resp_hijack.body}")
 
     return {
         "probe": "Probe 3: Cross-Tenant Spoofing",
@@ -739,6 +733,7 @@ def probe_stored_mapping_correctness() -> dict[str, Any]:
     # 4.3 Deliver Razorpay webhook for this transaction without ANY tenant header or notes
     rzp_valid_payload = {
         "event": "payment.captured",
+        "created_at": int(time.time()),
         "payload": {
             "payment": {
                 "entity": {

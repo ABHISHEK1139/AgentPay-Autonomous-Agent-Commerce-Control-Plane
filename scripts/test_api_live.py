@@ -114,10 +114,19 @@ class LiveApiTester:
             "1. Health Check", st == 200 and b.get("status") == "healthy", f"({el:.1f}ms)", st, b
         )
 
-        # 2. System config diagnostics
-        st, b, _, el = self._request("GET", "/api/v1/system/config")
+        # 2. System config diagnostics (fail-closed anonymous 401 + authenticated admin 200)
+        st_anon, _, _, _ = self._request("GET", "/api/v1/system/config")
+        st, b, _, el = self._request(
+            "GET",
+            "/api/v1/system/config",
+            headers={"Authorization": f"Bearer {self.admin_token}", "X-Tenant-ID": self.tenant_id},
+        )
         self.assert_test(
-            "2. System Diagnostics", st == 200 and "environment" in b, f"({el:.1f}ms)", st, b
+            "2. System Diagnostics",
+            st_anon == 401 and st == 200 and "environment" in b,
+            f"(anon={st_anon}, admin={st}, {el:.1f}ms)",
+            st,
+            b,
         )
 
         # 3. OpenAPI schema
@@ -130,12 +139,17 @@ class LiveApiTester:
             b,
         )
 
-        # 4. Prometheus metrics exposition
-        st, b, _, el = self._request("GET", "/api/v1/metrics")
+        # 4. Prometheus metrics exposition (fail-closed anonymous 401 + authenticated admin 200)
+        st_anon, _, _, _ = self._request("GET", "/api/v1/metrics")
+        st, b, _, el = self._request(
+            "GET",
+            "/api/v1/metrics",
+            headers={"Authorization": f"Bearer {self.admin_token}", "X-Tenant-ID": self.tenant_id},
+        )
         self.assert_test(
             "4. Prometheus Metrics",
-            st == 200 and "metrics" in b and "prometheus" in b,
-            f"({el:.1f}ms)",
+            st_anon == 401 and st == 200 and "metrics" in b and "prometheus" in b,
+            f"(anon={st_anon}, admin={st}, {el:.1f}ms)",
             st,
             b,
         )
@@ -162,7 +176,9 @@ class LiveApiTester:
         )
         self.assert_test(
             "6. CORS Preflight Negotiation",
-            st == 204 and h.get("access-control-allow-origin") == "*",
+            st == 204
+            and h.get("access-control-allow-origin") in ("http://localhost:3000", "*")
+            and "POST" in h.get("access-control-allow-methods", ""),
             f"({el:.1f}ms)",
             st,
         )
@@ -462,18 +478,19 @@ class LiveApiTester:
             b,
         )
 
-        # 23. Signed payment webhook ingestion
+        # 23. Signed payment webhook ingestion (mapped transaction -> 200 PROCESSED)
         wh_event_id = f"evt_live_{int(time.time() * 1000)}"
         wh_ts = str(int(time.time()))
         wh_body = {
             "event_id": wh_event_id,
             "event_type": "payment.captured",
-            "provider": "payment",
+            "provider": "mock_razorpay",
             "payment_id": created_payment_id or "att_seeded_01",
-            "provider_payment_id": "ch_mock_live_999",
+            "provider_payment_id": created_payment_id or "att_seeded_01",
             "tenant_id": self.tenant_id,
             "amount_minor": 129900,
             "currency": "INR",
+            "created_at": int(wh_ts),
             "status": "CAPTURED",
         }
         wh_raw = json.dumps(wh_body, separators=(",", ":"), sort_keys=True)
@@ -486,7 +503,7 @@ class LiveApiTester:
             "POST",
             "/api/v1/webhooks/payments",
             headers={
-                "x-webhook-signature": f"v1={sig}",
+                "x-webhook-signature": sig,
                 "x-webhook-timestamp": wh_ts,
                 "x-tenant-id": self.tenant_id,
             },
@@ -494,18 +511,18 @@ class LiveApiTester:
         )
         self.assert_test(
             "23. HMAC-SHA256 Webhook Ingestion",
-            st == 200 and b.get("status") in ("CAPTURED", "RECONCILED", "SUCCESS", "PROCESSED"),
+            st == 200 and b.get("status") == "PROCESSED",
             f"(status: {b.get('status')}, {el:.1f}ms)",
             st,
             b,
         )
 
-        # 24. Webhook replay rejection
+        # 24. Webhook replay idempotency (ADR-0008 -> 200 DUPLICATE)
         st, b, _, el = self._request(
             "POST",
             "/api/v1/webhooks/payments",
             headers={
-                "x-webhook-signature": f"v1={sig}",
+                "x-webhook-signature": sig,
                 "x-webhook-timestamp": wh_ts,
                 "x-tenant-id": self.tenant_id,
             },
@@ -513,32 +530,70 @@ class LiveApiTester:
         )
         self.assert_test(
             "24. Anti-Replay Webhook Defense",
-            st == 409 and b.get("error", {}).get("code") == "WEBHOOK_REPLAY_DETECTED",
-            f"({el:.1f}ms)",
+            st == 200 and b.get("status") == "DUPLICATE",
+            f"(status: {b.get('status')}, {el:.1f}ms)",
             st,
             b,
         )
 
-        # 25. Forged webhook signature rejection
+        # 25. Unmapped transaction webhook quarantine (ADR-0008 -> 202 QUARANTINED)
+        unmapped_body = {
+            "event_id": f"evt_live_unmapped_{int(time.time() * 1000)}",
+            "event_type": "payment.captured",
+            "provider": "mock_razorpay",
+            "payment_id": "ch_mock_live_unmapped_999",
+            "provider_payment_id": "ch_mock_live_unmapped_999",
+            "tenant_id": self.tenant_id,
+            "amount_minor": 129900,
+            "currency": "INR",
+            "created_at": int(wh_ts),
+            "status": "CAPTURED",
+        }
+        unmapped_raw = json.dumps(unmapped_body, separators=(",", ":"), sort_keys=True)
+        unmapped_canonical = f"{wh_ts}.{unmapped_raw}"
+        unmapped_sig = hmac.new(
+            self.webhook_secret.encode("utf-8"),
+            unmapped_canonical.encode("utf-8"),
+            hashlib.sha256,
+        ).hexdigest()
         st, b, _, el = self._request(
             "POST",
             "/api/v1/webhooks/payments",
             headers={
-                "x-webhook-signature": "v1=0000000000000000000000000000000000000000000000000000000000000000",
+                "x-webhook-signature": unmapped_sig,
+                "x-webhook-timestamp": wh_ts,
+                "x-tenant-id": self.tenant_id,
+            },
+            data=unmapped_raw.encode("utf-8"),
+        )
+        self.assert_test(
+            "25. Unmapped Webhook Quarantine",
+            st == 202 and b.get("status") == "QUARANTINED",
+            f"(status: {b.get('status')}, {el:.1f}ms)",
+            st,
+            b,
+        )
+
+        # 26. Forged webhook signature rejection
+        st, b, _, el = self._request(
+            "POST",
+            "/api/v1/webhooks/payments",
+            headers={
+                "x-webhook-signature": "0000000000000000000000000000000000000000000000000000000000000000",
                 "x-webhook-timestamp": wh_ts,
                 "x-tenant-id": self.tenant_id,
             },
             data=wh_raw.encode("utf-8"),
         )
         self.assert_test(
-            "25. Tampered Webhook Signature Rejection",
+            "26. Tampered Webhook Signature Rejection",
             st == 401 and b.get("error", {}).get("code") == "INVALID_WEBHOOK_SIGNATURE",
             f"({el:.1f}ms)",
             st,
             b,
         )
 
-        # 26. ACP External Protocol checkout
+        # 27. ACP External Protocol checkout
         st, b, _, el = self._request(
             "POST",
             "/api/v1/protocols/acp/checkout",
@@ -571,7 +626,7 @@ class LiveApiTester:
             },
         )
         self.assert_test(
-            "26. ACP Protocol Adapter Checkout",
+            "27. ACP Protocol Adapter Checkout",
             st == 200 and b.get("status") == "COMPLETED",
             f"({el:.1f}ms)",
             st,

@@ -279,6 +279,6 @@ Both pause engagement and resumption emit immutable audit ledger records:
 ---
 
 ## 8. Related References & Runbooks
-- [01-agent-revocation-runbook.md](file:///docs/runbooks/01-agent-revocation-runbook.md) — Targeted per-agent containment.
-- [04-audit-chain-tamper-recovery-runbook.md](file:///docs/runbooks/04-audit-chain-tamper-recovery-runbook.md) — Cryptographic ledger recovery.
-- [09-disaster-recovery-failover-runbook.md](file:///docs/runbooks/09-disaster-recovery-failover-runbook.md) — Secondary site cutover.
+- [01-agent-revocation-runbook.md](01-agent-revocation-runbook.md) — Targeted per-agent containment.
+- [04-audit-chain-tamper-recovery-runbook.md](04-audit-chain-tamper-recovery-runbook.md) — Cryptographic ledger recovery.
+- [09-disaster-recovery-failover-runbook.md](09-disaster-recovery-failover-runbook.md) — Secondary site cutover.

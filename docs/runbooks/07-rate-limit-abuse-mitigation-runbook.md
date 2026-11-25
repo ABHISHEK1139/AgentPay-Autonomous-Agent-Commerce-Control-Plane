@@ -170,5 +170,5 @@ Loop budget exhaustion and severe rate limiting events are committed to the audi
 ---
 
 ## 8. Related References & Runbooks
-- [01-agent-revocation-runbook.md](file:///docs/runbooks/01-agent-revocation-runbook.md) — Agent quarantine procedures.
-- [02-emergency-kill-switch-runbook.md](file:///docs/runbooks/02-emergency-kill-switch-runbook.md) — Global kill switch operation.
+- [01-agent-revocation-runbook.md](01-agent-revocation-runbook.md) — Agent quarantine procedures.
+- [02-emergency-kill-switch-runbook.md](02-emergency-kill-switch-runbook.md) — Global kill switch operation.

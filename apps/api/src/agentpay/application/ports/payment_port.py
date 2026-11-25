@@ -140,6 +140,15 @@ class ProviderTransactionMappingRepository(Protocol):
         """Resolve internal tenant and attempt from an external provider transaction ID (payment_id, order_id, etc.)."""
         ...
 
+    def find_all_by_provider_transaction(
+        self,
+        provider: str,
+        provider_transaction_id: str,
+        provider_account_id: str | None = None,
+    ) -> list[ProviderTransactionMapping]:
+        """Resolve all internal mappings matching an external provider transaction ID (F-30, ADR-0008)."""
+        ...
+
     def find_by_attempt_id(
         self,
         tenant_id: str,
@@ -179,6 +188,8 @@ class ProviderWebhookEventRepository(Protocol):
         *,
         event_type: str | None = None,
         trace_id: str | None = None,
+        delivery_id: str | None = None,
+        replay_identity_version: int = 1,
     ) -> tuple[ProviderWebhookEvent, bool]:
         """Atomically claim a webhook event before state transitions.
 

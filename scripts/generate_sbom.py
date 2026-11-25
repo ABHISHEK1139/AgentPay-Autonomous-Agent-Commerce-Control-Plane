@@ -1,10 +1,11 @@
 #!/usr/bin/env python3
-"""scripts/generate_sbom.py - CycloneDX 1.5 JSON SBOM & SLSA 1.2 Provenance Generator (§57, §130).
+"""scripts/generate_sbom.py - CycloneDX 1.7 JSON SBOM & SLSA 1.2 Provenance Generator (§57, §130).
 
 Generates:
-1. CycloneDX 1.5 JSON Software Bill of Materials (SBOM) covering Python and Node dependencies.
+1. CycloneDX 1.7 JSON Software Bill of Materials (SBOM) covering Python and Node dependencies.
 2. SLSA 1.2-aligned build provenance attestation (in-toto v1 statement).
-Validates schema structure, component metadata, and SHA-256 integrity digests.
+Validates schema structure, component metadata, and SHA-256 integrity digests against
+vendored official CycloneDX 1.7 Draft-7 JSON schemas.
 
 Usage:
     uv run python scripts/generate_sbom.py [--output-dir DIR] [--verify]
@@ -15,6 +16,7 @@ from __future__ import annotations
 import argparse
 import hashlib
 import json
+import subprocess
 import sys
 import tomllib
 import uuid
@@ -149,7 +151,7 @@ def load_npm_components(repo_root: Path) -> list[dict[str, Any]]:
 
 
 def generate_cyclonedx_sbom(repo_root: Path) -> dict[str, Any]:
-    """Generate CycloneDX 1.5 JSON Software Bill of Materials."""
+    """Generate CycloneDX 1.7 JSON Software Bill of Materials."""
     pyproject_path = repo_root / "pyproject.toml"
     project_name = "agentpay"
     project_version = "0.1.0"
@@ -172,18 +174,21 @@ def generate_cyclonedx_sbom(repo_root: Path) -> dict[str, Any]:
 
     sbom: dict[str, Any] = {
         "bomFormat": "CycloneDX",
-        "specVersion": "1.5",
+        "specVersion": "1.7",
         "serialNumber": serial_number,
         "version": 1,
         "metadata": {
             "timestamp": timestamp,
-            "tools": [
-                {
-                    "vendor": "AgentPay",
-                    "name": "agentpay-sbom-generator",
-                    "version": "1.0.0",
-                }
-            ],
+            "tools": {
+                "components": [
+                    {
+                        "type": "application",
+                        "name": "agentpay-sbom-generator",
+                        "version": "1.0.0",
+                        "author": "AgentPay",
+                    }
+                ]
+            },
             "component": {
                 "type": "application",
                 "name": project_name,
@@ -201,6 +206,25 @@ def generate_cyclonedx_sbom(repo_root: Path) -> dict[str, Any]:
         ],
     }
     return sbom
+
+
+def detect_git_ref(repo_root: Path) -> str:
+    """Detect current git branch name, falling back to 'main'."""
+    try:
+        res = subprocess.run(
+            ["git", "rev-parse", "--abbrev-ref", "HEAD"],
+            cwd=str(repo_root),
+            capture_output=True,
+            text=True,
+            check=False,
+            timeout=5,
+        )
+        branch = res.stdout.strip()
+        if res.returncode == 0 and branch and branch != "HEAD":
+            return branch
+    except (OSError, subprocess.SubprocessError):
+        pass
+    return "main"
 
 
 def generate_slsa_provenance(repo_root: Path, sbom: dict[str, Any]) -> dict[str, Any]:
@@ -237,9 +261,10 @@ def generate_slsa_provenance(repo_root: Path, sbom: dict[str, Any]) -> dict[str,
                 "buildType": "https://agentpay.dev/slsa/build/v1",
                 "externalParameters": {
                     "repository": "https://github.com/agentpay/agentpay",
-                    "ref": "master",
+                    "ref": detect_git_ref(repo_root),
                 },
                 "internalParameters": {
+                    "slsa_track": "build",
                     "python_version": sys.version.split()[0],
                     "platform": sys.platform,
                 },
@@ -260,8 +285,8 @@ def generate_slsa_provenance(repo_root: Path, sbom: dict[str, Any]) -> dict[str,
     return statement
 
 
-def verify_sbom(sbom_path: Path) -> bool:
-    """Verify that an SBOM file satisfies CycloneDX 1.5 JSON specification rules."""
+def verify_sbom(sbom_path: Path, repo_root: Path | None = None) -> bool:
+    """Verify that an SBOM file satisfies CycloneDX 1.7 JSON specification rules using vendored schemas."""
     if not sbom_path.is_file():
         log_error(f"SBOM file not found: {sbom_path}")
         return False
@@ -277,8 +302,8 @@ def verify_sbom(sbom_path: Path) -> bool:
         log_error(f"Expected bomFormat 'CycloneDX', got {data.get('bomFormat')}")
         return False
 
-    if data.get("specVersion") != "1.5":
-        log_error(f"Expected specVersion '1.5', got {data.get('specVersion')}")
+    if data.get("specVersion") != "1.7":
+        log_error(f"Expected specVersion '1.7', got {data.get('specVersion')}")
         return False
 
     if not str(data.get("serialNumber", "")).startswith("urn:uuid:"):
@@ -300,7 +325,56 @@ def verify_sbom(sbom_path: Path) -> bool:
             log_error(f"Component at index {idx} missing name, version, or purl")
             return False
 
-    log_success(f"CycloneDX 1.5 SBOM verified successfully ({len(components)} components)")
+    # Schema-level Draft-7 validation against vendored CycloneDX 1.7 schemas
+    root = repo_root or (
+        Path(__file__).resolve().parent.parent if "__file__" in globals() else Path.cwd()
+    )
+    schemas_dir = root / "schemas" / "cyclonedx"
+    bom_schema_file = schemas_dir / "bom-1.7.schema.json"
+    spdx_schema_file = schemas_dir / "spdx.schema.json"
+    jsf_schema_file = schemas_dir / "jsf-0.82.schema.json"
+
+    if bom_schema_file.is_file() and spdx_schema_file.is_file() and jsf_schema_file.is_file():
+        try:
+            import jsonschema  # type: ignore[import-untyped]
+            import referencing
+
+            bom_data = json.loads(bom_schema_file.read_text(encoding="utf-8"))
+            spdx_data = json.loads(spdx_schema_file.read_text(encoding="utf-8"))
+            jsf_data = json.loads(jsf_schema_file.read_text(encoding="utf-8"))
+
+            spdx_res = referencing.Resource.from_contents(spdx_data)
+            jsf_res = referencing.Resource.from_contents(jsf_data)
+            bom_res = referencing.Resource.from_contents(bom_data)
+
+            registry = referencing.Registry().with_resources(
+                [
+                    ("http://cyclonedx.org/schema/spdx.schema.json", spdx_res),
+                    ("spdx.schema.json", spdx_res),
+                    ("http://cyclonedx.org/schema/jsf-0.82.schema.json", jsf_res),
+                    ("jsf-0.82.schema.json", jsf_res),
+                    ("http://cyclonedx.org/schema/bom-1.7.schema.json", bom_res),
+                    ("bom-1.7.schema.json", bom_res),
+                ]
+            )
+
+            validator = jsonschema.Draft7Validator(bom_data, registry=registry)
+            errors = list(validator.iter_errors(data))
+            if errors:
+                for err in errors[:5]:
+                    log_error(
+                        f"CycloneDX 1.7 schema validation error at {list(err.path)}: {err.message}"
+                    )
+                return False
+        except Exception as e:
+            log_error(f"Schema validator error: {e}")
+            return False
+    else:
+        log_info(
+            f"Vendored CycloneDX schemas not found at {schemas_dir}, skipped full Draft-7 check"
+        )
+
+    log_success(f"CycloneDX 1.7 SBOM verified successfully ({len(components)} components)")
     return True
 
 
@@ -335,13 +409,20 @@ def verify_provenance(prov_path: Path) -> bool:
         log_error("Missing resolvedDependencies in buildDefinition")
         return False
 
+    internal_params = build_def.get("internalParameters", {})
+    if internal_params.get("slsa_track") != "build":
+        log_error(
+            "Expected internalParameters.slsa_track 'build' for SLSA 1.2 Build track statement"
+        )
+        return False
+
     log_success("SLSA 1.2 Build Provenance statement verified successfully")
     return True
 
 
 def main() -> int:
     parser = argparse.ArgumentParser(
-        description="Generate and verify CycloneDX 1.5 SBOM and SLSA 1.2 build provenance."
+        description="Generate and verify CycloneDX 1.7 SBOM and SLSA 1.2 build provenance."
     )
     parser.add_argument(
         "--output-dir",
@@ -372,7 +453,7 @@ def main() -> int:
     sbom_file = out_dir / "sbom.cyclonedx.json"
     prov_file = out_dir / "provenance.slsa.json"
 
-    log_info(f"Generating CycloneDX 1.5 SBOM from {repo_root}...")
+    log_info(f"Generating CycloneDX 1.7 SBOM from {repo_root}...")
     sbom = generate_cyclonedx_sbom(repo_root)
     with sbom_file.open("w", encoding="utf-8") as f:
         json.dump(sbom, f, indent=2)
@@ -386,7 +467,7 @@ def main() -> int:
 
     if args.verify:
         log_info("Verifying generated security artifacts...")
-        v1 = verify_sbom(sbom_file)
+        v1 = verify_sbom(sbom_file, repo_root=repo_root)
         v2 = verify_provenance(prov_file)
         if not (v1 and v2):
             return 1

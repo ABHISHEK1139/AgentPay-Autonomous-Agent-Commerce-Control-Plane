@@ -13,7 +13,7 @@ import hmac
 from dataclasses import dataclass, field
 from datetime import UTC, datetime
 from enum import StrEnum
-from typing import Final
+from typing import Any, Final
 
 from agentpay.domain.action_request import ActionRequest  # noqa: F401 (re-export/typing)
 from agentpay.domain.errors import (
@@ -490,7 +490,7 @@ class CredentialType(StrEnum):
     """Supported authentication credential types (§14)."""
 
     API_KEY = "API_KEY"
-    BEARER_TOKEN = "BEARER_TOKEN"
+    BEARER_TOKEN = "BEARER_TOKEN"  # noqa: S105
     HMAC_SIGNATURE = "HMAC_SIGNATURE"
 
 
@@ -519,6 +519,7 @@ class Credential:
     status: CredentialStatus = CredentialStatus.ACTIVE
     role: UserRole | None = None
     scopes: tuple[str, ...] = field(default_factory=tuple)
+    validated_principal: Any = None
 
     def __post_init__(self) -> None:
         identifiers: tuple[tuple[str, object], ...] = (

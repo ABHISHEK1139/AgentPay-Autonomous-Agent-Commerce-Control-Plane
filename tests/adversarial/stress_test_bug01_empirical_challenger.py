@@ -1,5 +1,14 @@
 """Empirical Challenger Stress Harness for BUG-01 (ADR-0006, §41, §44).
 
+Note on Task 25 (`combine_with_advisory` + `MockDecisionEngine`):
+`PurchaseOrchestrator` monotonically combines deterministic policy with the
+advisory decision engine (`policy.combine_with_advisory`, §2.2), and
+`MockDecisionEngine` flags amounts > 200,000 minor units as `REVIEW`. To
+exercise multi-item SAGA order-persistence rollback on carts > 200,000 minor
+units without weakening `combine_with_advisory`, `setup_autonomous_cart_orchestrator()`
+configures an explicit low-risk autonomous `DecisionEngine` stub alongside
+the raised `AgentPermissions` spending limits.
+
 Empirically tests and challenges Multi-Item Cart Saga Order Rollback:
 1. Order persistence failure on order N rolls back orders 0..N-1 to OrderStatus.CANCELLED
    with valid non-empty cancellation reason, refunds payment capture, and releases inventory holds.
@@ -41,10 +50,18 @@ from test_cart_flow import (  # type: ignore[import-not-found]
 
 from agentpay.adapters.in_memory.payment_repository import InMemoryOrderRepository
 from agentpay.adapters.mock.mock_payment_provider import MockPaymentProvider
+from agentpay.application.ports.approval_port import DecisionEngine
 from agentpay.application.use_cases.purchase_flow import PurchaseOrchestrator
 from agentpay.domain.audit import AuditEventType
 from agentpay.domain.cart import Cart, CartStatus
 from agentpay.domain.commerce import Inventory, ProductVariant
+from agentpay.domain.decision import (
+    Decision,
+    DecisionContext,
+    DecisionFactor,
+    DecisionRecommendation,
+    RiskLevel,
+)
 from agentpay.domain.errors import CrossTenantAccessError, InvalidPaymentError
 from agentpay.domain.identity import AgentPermissions
 from agentpay.domain.money import Money
@@ -62,11 +79,36 @@ def log(msg: str) -> None:
     sys.stdout.flush()
 
 
+class _AutonomousTestDecisionEngine(DecisionEngine):
+    """Low-risk advisory stub for Task 25 compatibility in SAGA rollback probes."""
+
+    def evaluate(self, context: DecisionContext) -> Decision:
+        return Decision(
+            decision_id=f"dec_saga_{context.action_id}",
+            recommendation=DecisionRecommendation.ALLOW,
+            risk_level=RiskLevel.LOW,
+            confidence=0.99,
+            factors=(
+                DecisionFactor(
+                    code="SAGA_HARNESS_LOW_RISK",
+                    description="Test fixture low-risk advisory for SAGA rollback verification",
+                    weight=1.0,
+                ),
+            ),
+            model_provider="saga_test_stub",
+            model_version="v1",
+            prompt_version="prompt-commerce-v1",
+            tool_policy_version="tool-policy-v1",
+            policy_version="spending-policy-v1",
+        )
+
+
 def setup_autonomous_cart_orchestrator(
     requires_approval_above_minor: int = 10_000_000,
 ) -> tuple[PurchaseOrchestrator, Any, Any]:
-    """Helper to seed orchestrator with generous autonomous limit for testing order pipeline."""
+    """Seed orchestrator with autonomous policy limits and low-risk advisory stub (Task 25)."""
     orchestrator, cart_repo, inventory_repo = setup_cart_orchestrator()
+    orchestrator._decision_engine = _AutonomousTestDecisionEngine()
     assert orchestrator._permissions_repo is not None
     perms = orchestrator._permissions_repo.get("tenant_01", "agent_01")
     assert perms is not None

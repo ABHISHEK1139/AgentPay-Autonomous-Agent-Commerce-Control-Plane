@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 from dataclasses import dataclass
+from decimal import Decimal
 from string import ascii_uppercase
 from typing import Final
 
@@ -123,18 +124,49 @@ class Money:
         return cls(major * (10**exp), validated_curr)
 
     @classmethod
-    def from_decimal(cls, decimal_str: str, currency: str) -> Money:
-        """Parse an integer or decimal string strictly into integer minor units without float.
+    def from_minor_units(cls, minor_units: int, currency: str) -> Money:
+        """Construct Money directly from integer minor units."""
+        return cls(minor_units, currency)
 
-        Fails closed on extra decimal places beyond the currency exponent, or non-zero decimal
-        places for exponent-0 currencies.
+    @classmethod
+    def from_decimal(cls, amount: Decimal | str, currency: str) -> Money:
+        """Parse a Decimal or decimal string strictly into integer minor units without float.
+
+        Fails closed on extra decimal places beyond the currency exponent, non-zero decimal
+        places for exponent-0 currencies, non-finite values (NaN, Infinity), and negative amounts.
         """
-        if not isinstance(decimal_str, str):
-            raise InvalidMoneyError(f"decimal_str must be str, got {type(decimal_str).__name__}")
+        if not isinstance(amount, (Decimal, str)):
+            raise InvalidMoneyError(f"amount must be Decimal or str, got {type(amount).__name__}")
+
         validated_curr = cls._validated_currency(currency)
         exp = CurrencyRegistry.get_exponent(validated_curr)
 
-        s = decimal_str.strip()
+        if isinstance(amount, Decimal):
+            if not amount.is_finite():
+                raise InvalidMoneyError(f"amount must be a finite decimal, got {amount}")
+            if amount < 0 or (amount.is_zero() and amount.is_signed()):
+                raise NegativeMoneyError(f"amount must not be negative, got {amount}")
+
+            d_exp = amount.as_tuple().exponent
+            num_fractional = -d_exp if isinstance(d_exp, int) and d_exp < 0 else 0
+
+            if exp == 0:
+                if amount % 1 != 0:
+                    raise InvalidMoneyError(
+                        f"currency {validated_curr} has exponent 0 and cannot have non-zero fractional units: {amount}"
+                    )
+                minor_units = int(amount)
+            else:
+                if num_fractional > exp:
+                    raise InvalidMoneyError(
+                        f"too many decimal places for {validated_curr} (max {exp}): {amount}"
+                    )
+                factor = Decimal(10) ** exp
+                minor_units = int(amount * factor)
+
+            return cls(minor_units, validated_curr)
+
+        s = amount.strip()
         if not s:
             raise InvalidMoneyError("decimal string must not be empty")
 
@@ -180,6 +212,10 @@ class Money:
 
         return cls(minor_units, validated_curr)
 
+    def to_decimal(self) -> Decimal:
+        """Return the monetary amount as an exact Decimal in major units."""
+        return Decimal(self.to_decimal_str())
+
     def to_decimal_str(self) -> str:
         """Format the monetary amount as an exact decimal string (e.g. '1499.00', '1500')."""
         exp = self.exponent
@@ -189,6 +225,10 @@ class Money:
         major = self.minor_units // factor
         fractional = self.minor_units % factor
         return f"{major}.{fractional:0{exp}d}"
+
+    def format_minor_units(self) -> str:
+        """Format the amount as an exact decimal string (alias for to_decimal_str)."""
+        return self.to_decimal_str()
 
     def format_amount(self) -> str:
         """Format the amount with currency (e.g. '1499.00 INR', '1500 JPY', '1.500 KWD')."""

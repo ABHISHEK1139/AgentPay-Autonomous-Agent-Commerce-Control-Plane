@@ -2,6 +2,11 @@
 
 from __future__ import annotations
 
+from agentpay.adapters.payments.stripe_test_mode_provider import (
+    StripeTestModeConfig,
+    StripeTestModeCredentialError,
+    StripeTestModeProvider,
+)
 from agentpay.adapters.razorpay_payment_provider import (
     InMemoryRazorpaySimulator,
     RazorpayPaymentProvider,
@@ -27,5 +32,8 @@ __all__ = [
     "RazorpaySandboxProvider",
     "RazorpayWebhookSignatureError",
     "StripePaymentProvider",
+    "StripeTestModeConfig",
+    "StripeTestModeCredentialError",
+    "StripeTestModeProvider",
     "StripeWebhookSignatureError",
 ]

@@ -29,7 +29,7 @@ def uap_adapter() -> UAPAdapter:
 
 @pytest.fixture
 def x402_adapter() -> X402Adapter:
-    return X402Adapter()
+    return X402Adapter(signing_secret="test_secret_for_x402_signing_32_bytes_long!")
 
 
 @pytest.fixture
@@ -52,7 +52,7 @@ def test_uap_strict_integer_quantity(uap_adapter: UAPAdapter) -> None:
         "header": {"sender": "agent_01", "tenant": "tenant_01", "principal": "user_01"},
         "payload": {
             "capability": "commerce.purchase",
-            "parameters": {"product_id": "prod_01", "price_minor": 1000},
+            "parameters": {"product_id": "prod_01", "price_minor": 1000, "currency": "INR"},
         },
     }
 
@@ -95,7 +95,7 @@ def test_uap_strict_integer_price(uap_adapter: UAPAdapter) -> None:
         "header": {"sender": "agent_01", "tenant": "tenant_01", "principal": "user_01"},
         "payload": {
             "capability": "commerce.purchase",
-            "parameters": {"product_id": "prod_01", "quantity": 1},
+            "parameters": {"product_id": "prod_01", "quantity": 1, "currency": "INR"},
         },
     }
 
@@ -159,7 +159,7 @@ def test_uap_strict_integer_budget_cap(uap_adapter: UAPAdapter) -> None:
         "header": {"sender": "agent_01", "tenant": "tenant_01", "principal": "user_01"},
         "payload": {
             "capability": "commerce.purchase",
-            "parameters": {"product_id": "prod_01", "price_minor": 1000},
+            "parameters": {"product_id": "prod_01", "price_minor": 1000, "currency": "INR"},
         },
     }
 

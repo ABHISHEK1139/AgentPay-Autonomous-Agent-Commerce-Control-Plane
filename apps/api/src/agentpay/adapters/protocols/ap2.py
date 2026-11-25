@@ -15,6 +15,8 @@ from typing import Any
 from agentpay.adapters.protocols.base import (
     BaseProtocolAdapter,
     MalformedPayloadError,
+    MissingCurrencyError,
+    ProtocolTranslationError,
     UnsupportedProtocolVersionError,
     parse_iso_utc,
 )
@@ -25,9 +27,10 @@ from agentpay.domain.action_request import (
     Intent,
     ResourceRef,
 )
+from agentpay.domain.currencies import CurrencyRegistry
 from agentpay.domain.money import Money
 
-SUPPORTED_AP2_VERSIONS = frozenset({"1.0", "ap2/1.0", "2026-01"})
+SUPPORTED_AP2_VERSIONS = frozenset({"1.0", "ap2/1.0", "2026-01", "v0.2"})
 
 
 @dataclass(frozen=True, slots=True)
@@ -154,7 +157,10 @@ class Ap2Adapter(BaseProtocolAdapter[Ap2PaymentRequest, Ap2PaymentResponse]):
                     f"amount.minor_units must be an integer, got {type(raw_val).__name__}"
                 )
             amt_val = raw_val
-            curr_val = str(amount_data.get("currency", "INR")).upper()
+            raw_curr = amount_data.get("currency")
+            if raw_curr is None or not isinstance(raw_curr, str) or not raw_curr.strip():
+                raise MissingCurrencyError("Missing required 'currency' in AP2 amount (§18.11)")
+            curr_val = raw_curr.strip().upper()
         else:
             if "amount_minor" not in raw_data:
                 raise MalformedPayloadError("Missing required field 'amount' or 'amount_minor'")
@@ -164,7 +170,15 @@ class Ap2Adapter(BaseProtocolAdapter[Ap2PaymentRequest, Ap2PaymentResponse]):
                     f"amount_minor must be an integer, got {type(raw_val).__name__}"
                 )
             amt_val = raw_val
-            curr_val = str(raw_data.get("currency", "INR")).upper()
+            raw_curr = raw_data.get("currency")
+            if raw_curr is None or not isinstance(raw_curr, str) or not raw_curr.strip():
+                raise MissingCurrencyError("Missing required 'currency' in AP2 payload (§18.11)")
+            curr_val = raw_curr.strip().upper()
+
+        try:
+            CurrencyRegistry.get(curr_val)
+        except Exception as err:
+            raise MalformedPayloadError(f"Invalid currency '{curr_val}': {err}") from err
 
         if amt_val < 0:
             raise MalformedPayloadError("Amount minor units cannot be negative")
@@ -299,6 +313,51 @@ class Ap2Adapter(BaseProtocolAdapter[Ap2PaymentRequest, Ap2PaymentResponse]):
             approval_id=result.approval.approval_id if result.approval else None,
             rejection_reason=result.rejection_reason,
         )
+
+    def to_protocol_payload(self, action_request: ActionRequest) -> dict[str, Any]:
+        """Serialize a canonical ActionRequest back into AP2 wire payload format (§18.12)."""
+        if not action_request.amount or not action_request.amount.currency:
+            raise ProtocolTranslationError("ActionRequest has no currency for AP2 payload")
+
+        resource_id = action_request.resource.id
+        resource_type = action_request.resource.type
+        purpose = action_request.intent.purpose
+        max_auth = (
+            action_request.intent.budget_max.minor_units
+            if action_request.intent.budget_max is not None
+            else None
+        )
+        mode = (
+            "AUTONOMOUS"
+            if action_request.authorization_mode == AuthorizationMode.AUTONOMOUS
+            else "SUPERVISED"
+        )
+
+        return {
+            "ap2_version": "v0.2",
+            "payment_request_id": action_request.action_id,
+            "mandate_id": f"man_{action_request.action_id}",
+            "payer": {
+                "principal_id": action_request.principal_id,
+                "agent_id": action_request.agent_id,
+                "tenant_id": action_request.tenant_id,
+            },
+            "payee": {
+                "payee_id": "merchant_default",
+                "order_ref": resource_id,
+                "resource_type": resource_type,
+            },
+            "amount": {
+                "minor_units": action_request.amount.minor_units,
+                "currency": action_request.amount.currency,
+            },
+            "purpose": purpose,
+            "max_authorized_minor": max_auth,
+            "timestamp": action_request.requested_at.isoformat(),
+            "execution": {
+                "mode": mode,
+            },
+        }
 
 
 AP2Adapter = Ap2Adapter

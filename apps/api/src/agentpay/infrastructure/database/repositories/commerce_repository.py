@@ -326,7 +326,10 @@ class SqlAlchemyInventoryRepository(BaseSqlAlchemyRepository, InventoryRepositor
                     InventoryModel.variant_id == variant_id,
                 )
             )
-            assert updated is not None
+            if updated is None:
+                raise InsufficientInventoryError(
+                    f"Inventory record missing for variant '{variant_id}'"
+                )
             return Inventory(
                 variant_id=updated.variant_id,
                 tenant_id=updated.tenant_id,

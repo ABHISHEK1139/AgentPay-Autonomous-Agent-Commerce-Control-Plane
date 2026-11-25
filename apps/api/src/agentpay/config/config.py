@@ -10,10 +10,12 @@ Provides centralized, fail-closed configuration parsing and validation:
 
 from __future__ import annotations
 
+import contextlib
+import json
 import math
 import os
 from collections.abc import Mapping
-from dataclasses import dataclass, replace
+from dataclasses import dataclass, field, replace
 from enum import StrEnum
 from typing import Any, Final
 
@@ -50,6 +52,18 @@ class PaymentProviderType(StrEnum):
     RAZORPAY_SANDBOX = "razorpay_sandbox"
     RAZORPAY = "razorpay"
     STRIPE = "stripe"
+    STRIPE_TEST_MODE = "stripe_test_mode"
+
+
+PROVIDER_IMPLEMENTATION_NAMES: Final[dict[PaymentProviderType, str]] = {
+    PaymentProviderType.MOCK: "MockPaymentProvider",
+    PaymentProviderType.IN_MEMORY_RAZORPAY: "InMemoryRazorpaySimulator",
+    PaymentProviderType.IN_MEMORY_STRIPE: "InMemoryStripeSimulator",
+    PaymentProviderType.RAZORPAY_SANDBOX: "RazorpaySandboxProvider",
+    PaymentProviderType.RAZORPAY: "InMemoryRazorpaySimulator",
+    PaymentProviderType.STRIPE_TEST_MODE: "StripeTestModeProvider",
+    PaymentProviderType.STRIPE: "StripeTestModeProvider",
+}
 
 
 class DecisionEngineType(StrEnum):
@@ -58,6 +72,7 @@ class DecisionEngineType(StrEnum):
     ORCAROUTER = "orcarouter"
     OPENAI_COMPATIBLE = "openai_compatible"
     OPENROUTER = "openrouter"
+    JEV = "jev"
 
 
 PLACEHOLDER_SUBSTRINGS: Final[tuple[str, ...]] = (
@@ -127,9 +142,18 @@ class AppConfig:
     stripe_api_key: str | None = None
     stripe_webhook_secret: str | None = None
 
+    # Generic Webhook credentials (ADR-0008, Req 5.1)
+    generic_webhook_secret: str | None = None
+
     # Security & Observability
     require_observability_auth: bool = True
     log_level: str = "INFO"
+    trusted_proxies: tuple[str, ...] = ()
+    x402_signing_secret: str | None = None
+    supported_currencies: tuple[str, ...] = ("INR", "USD", "EUR", "GBP")
+    x402_asset_map: dict[str, str] = field(default_factory=dict)
+    ap2_trust_anchors: dict[str, tuple[Any, ...]] = field(default_factory=dict)
+    webhook_dedup_cache_max: int = 100_000
     cors_allowed_origins: tuple[str, ...] = (
         "http://localhost:3000",
         "http://127.0.0.1:3000",
@@ -156,8 +180,33 @@ class AppConfig:
     model_gateway_timeout_seconds: float = 3.0
     model_allow_private_network: bool = False
 
+    # JEV Decision Engine (§23, §28, ADR-0015)
+    jev_endpoint_url: str | None = None
+    jev_api_key: str | None = None
+
+    # OpenTelemetry / OTLP export (Req 16.1, 16.5, ADR-0014)
+    otel_exporter_otlp_endpoint: str | None = None
+    otel_max_queue: int = 2048
+    otel_sdk_disabled: bool = False
+
     # Live payments safety flag (§151)
     live_payments_enabled: bool = False
+
+    # Standards-based Token Auth & DPoP (ADR-0010, F-10)
+    token_issuers: tuple[str, ...] = ()
+    token_audience: str = "agentpay"  # noqa: S105
+    token_tenant_claim: str = "tenant_id"  # noqa: S105
+    dpop_required: bool = False
+    max_agent_token_lifetime_seconds: int = 900
+    public_base_url: str = "https://api.agentpay.local"
+    api_key_auth_enabled: bool = False
+    allow_api_keys_in_production: bool = False
+
+    # Shared state & serving limits (ADR-0011, ADR-0012, F-09, F-14)
+    max_inflight_requests: int = 64
+    drain_timeout_seconds: float = 25.0
+    checkout_claim_ttl_seconds: float = 300.0
+    body_read_timeout_seconds: float = 30.0
 
     @property
     def is_production_like(self) -> bool:
@@ -176,6 +225,33 @@ class AppConfig:
                 "Live payments are disabled by default. Autonomous live transactions are "
                 "prohibited under current milestone (§151)."
             )
+
+        # CV-4: STRIPE_API_KEY with live key prefix is prohibited
+        if self.stripe_api_key:
+            sk = self.stripe_api_key.strip()
+            if sk.startswith("sk_live_") or sk.startswith("rk_live_"):
+                raise LivePaymentDisabledError(
+                    "STRIPE_API_KEY with live key prefix is prohibited (§151)"
+                )
+
+        # CV-3: Stripe-backed provider in a production-like environment requires valid sk_test_ key
+        if (
+            self.payment_provider
+            in (PaymentProviderType.STRIPE_TEST_MODE, PaymentProviderType.STRIPE)
+            and self.is_production_like
+        ):
+            if is_placeholder_secret(self.stripe_api_key):
+                raise ConfigValidationError(
+                    f"STRIPE_API_KEY is missing or a placeholder string in "
+                    f"'{self.environment.value}' environment."
+                )
+            sk = self.stripe_api_key.strip() if self.stripe_api_key else ""
+            if not sk.startswith("sk_test_"):
+                raise ConfigValidationError(
+                    f"STRIPE_API_KEY must begin with 'sk_test_', got '{sk[:10]}...'"
+                )
+            if len(sk) < 16:
+                raise ConfigValidationError("STRIPE_API_KEY length must be at least 16 chars")
 
         # 2. Demo data seeding validation
         if self.seed_demo_data:
@@ -274,6 +350,31 @@ class AppConfig:
                 "OPENROUTER_API_KEY is missing or a placeholder string when decision_engine is 'openrouter'."
             )
 
+        # 6a. JEV Decision Engine validation (ADR-0015)
+        if self.decision_engine == DecisionEngineType.JEV:
+            if not self.jev_endpoint_url or not self.jev_endpoint_url.strip():
+                raise ConfigValidationError(
+                    "JEV_ENDPOINT_URL is required when decision_engine is 'jev'."
+                )
+            if self.environment != Environment.LOCAL and not self.jev_endpoint_url.startswith(
+                "https://"
+            ):
+                raise ConfigValidationError(
+                    "JEV_ENDPOINT_URL must use HTTPS outside local development."
+                )
+            if (
+                self.jev_api_key
+                and is_placeholder_secret(self.jev_api_key)
+                and self.is_production_like
+            ):
+                raise ConfigValidationError(
+                    "JEV_API_KEY cannot be a placeholder in sandbox/production."
+                )
+
+        # 6b. OTLP max queue validation (Req 16.5)
+        if not (1 <= self.otel_max_queue <= 65536):
+            raise ConfigValidationError("AGENTPAY_OTEL_MAX_QUEUE must be between 1 and 65536.")
+
         # 7. Webhook signing secrets must be explicitly configured outside local/dev (§61).
         #    Verifying HMAC signatures against a publicly-known default secret is
         #    equivalent to no verification: anyone can forge provider webhooks.
@@ -288,6 +389,61 @@ class AppConfig:
                         f"'{self.environment.value}' environment. Webhook HMAC "
                         "verification requires an explicitly configured secret (§61)."
                     )
+
+            # CV-5: Webhook secrets must be distinct in production-like environments
+            secrets_to_check = [
+                ("RAZORPAY_WEBHOOK_SECRET", self.razorpay_webhook_secret),
+                ("STRIPE_WEBHOOK_SECRET", self.stripe_webhook_secret),
+                ("AGENTPAY_GENERIC_WEBHOOK_SECRET", self.generic_webhook_secret),
+            ]
+            for i, (name1, s1) in enumerate(secrets_to_check):
+                for j, (name2, s2) in enumerate(secrets_to_check):
+                    if i < j and s1 and s2 and s1 == s2:
+                        raise ConfigValidationError(
+                            f"Webhook secrets must be distinct: {name1} and {name2} cannot be identical"
+                        )
+
+        # CV-2: AGENTPAY_PAYMENT_PROVIDER cannot be a simulator in production
+        if self.environment == Environment.PRODUCTION and self.payment_provider in (
+            PaymentProviderType.MOCK,
+            PaymentProviderType.IN_MEMORY_RAZORPAY,
+            PaymentProviderType.IN_MEMORY_STRIPE,
+        ):
+            raise ConfigValidationError(
+                "AGENTPAY_PAYMENT_PROVIDER cannot be a simulator or mock in production environment"
+            )
+
+        # CV-1: DATABASE_URL is required in sandbox and production environments
+        if self.is_production_like and not self.database_url:
+            raise ConfigValidationError(
+                "DATABASE_URL is required in sandbox and production environments"
+            )
+
+        # CV-7: x402 signing secret must be >= 32 bytes and non-placeholder in sandbox/production
+        if self.is_production_like:
+            x402_sec = self.x402_signing_secret.strip() if self.x402_signing_secret else ""
+            if (
+                is_placeholder_secret(self.x402_signing_secret)
+                or len(x402_sec.encode("utf-8")) < 32
+            ):
+                raise ConfigValidationError(
+                    "AGENTPAY_X402_SIGNING_SECRET is missing, a placeholder, or shorter than 32 bytes "
+                    f"in '{self.environment.value}' environment (§7.2)."
+                )
+
+        # CV-8: API-key authentication in production requires explicit opt-in
+        if (
+            self.environment == Environment.PRODUCTION
+            and self.api_key_auth_enabled
+            and not self.allow_api_keys_in_production
+        ):
+            raise ConfigValidationError(
+                "AGENTPAY_ALLOW_API_KEYS_IN_PRODUCTION=true is required when API-key "
+                "authentication is enabled in production (§12.9)."
+            )
+
+        if self.webhook_dedup_cache_max < 1:
+            raise ConfigValidationError("AGENTPAY_WEBHOOK_DEDUP_CACHE_MAX must be >= 1")
 
     @classmethod
     def from_env(cls, env: Mapping[str, str] | None = None) -> AppConfig:
@@ -318,7 +474,7 @@ class AppConfig:
             else:
                 normalized_provider = "in_memory_razorpay"
         elif raw_provider == "stripe":
-            normalized_provider = "in_memory_stripe"
+            normalized_provider = "stripe_test_mode"
 
         try:
             payment_provider = PaymentProviderType(normalized_provider)
@@ -352,13 +508,76 @@ class AppConfig:
         # 5. Credentials
         rzp_key_id = e.get("RAZORPAY_KEY_ID")
         rzp_key_secret = e.get("RAZORPAY_KEY_SECRET")
-        rzp_wh_secret = e.get("RAZORPAY_WEBHOOK_SECRET") or e.get("AGENTPAY_WEBHOOK_SECRET")
+        rzp_wh_secret = e.get("RAZORPAY_WEBHOOK_SECRET")
         stripe_key = e.get("STRIPE_API_KEY")
-        stripe_wh_secret = e.get("STRIPE_WEBHOOK_SECRET") or e.get("AGENTPAY_WEBHOOK_SECRET")
+        stripe_wh_secret = e.get("STRIPE_WEBHOOK_SECRET")
+        generic_wh_secret = e.get("AGENTPAY_GENERIC_WEBHOOK_SECRET") or (
+            e.get("AGENTPAY_WEBHOOK_SECRET")
+            if environment in (Environment.LOCAL, Environment.DEVELOPMENT)
+            else None
+        )
 
         # 6. Observability & AI
         req_obs = _parse_bool(e.get("AGENTPAY_REQUIRE_OBSERVABILITY_AUTH"), default=True)
         log_level = e.get("AGENTPAY_LOG_LEVEL", "INFO").strip().upper()
+        raw_proxies = e.get("AGENTPAY_TRUSTED_PROXIES")
+        trusted_proxies = (
+            tuple(x.strip() for x in raw_proxies.split(",") if x.strip()) if raw_proxies else ()
+        )
+        x402_signing_secret = e.get("AGENTPAY_X402_SIGNING_SECRET")
+        raw_currencies = e.get("AGENTPAY_SUPPORTED_CURRENCIES")
+        if raw_currencies:
+            supported_currencies = tuple(
+                x.strip().upper() for x in raw_currencies.split(",") if x.strip()
+            )
+        else:
+            supported_currencies = ("INR", "USD", "EUR", "GBP")
+
+        raw_x402_assets = e.get("AGENTPAY_X402_ASSET_MAP")
+        x402_asset_map: dict[str, str] = {}
+        if raw_x402_assets:
+            with contextlib.suppress(Exception):
+                parsed_assets = json.loads(raw_x402_assets)
+                if isinstance(parsed_assets, dict):
+                    x402_asset_map = {str(k): str(v) for k, v in parsed_assets.items()}
+
+        raw_ap2_anchors = e.get("AGENTPAY_AP2_TRUST_ANCHORS")
+        ap2_trust_anchors: dict[str, tuple[Any, ...]] = {}
+        if raw_ap2_anchors and raw_ap2_anchors.strip():
+            try:
+                parsed_anchors = json.loads(raw_ap2_anchors)
+            except ValueError as exc:
+                raise ConfigValidationError(
+                    "AGENTPAY_AP2_TRUST_ANCHORS must be valid JSON mapping tenant IDs to keys"
+                ) from exc
+            if not isinstance(parsed_anchors, dict):
+                raise ConfigValidationError(
+                    "AGENTPAY_AP2_TRUST_ANCHORS must be a JSON object mapping tenant IDs to keys"
+                )
+            for t_id, t_val in parsed_anchors.items():
+                clean_tid = str(t_id).strip()
+                if not clean_tid:
+                    continue
+                if isinstance(t_val, dict) and isinstance(t_val.get("keys"), list):
+                    ap2_trust_anchors[clean_tid] = tuple(t_val["keys"])
+                elif isinstance(t_val, list):
+                    ap2_trust_anchors[clean_tid] = tuple(t_val)
+                elif isinstance(t_val, (dict, str)):
+                    ap2_trust_anchors[clean_tid] = (t_val,)
+                else:
+                    raise ConfigValidationError(
+                        "AGENTPAY_AP2_TRUST_ANCHORS entries must be a PEM string, JWK dict, JWKS dict, or list"
+                    )
+
+        dedup_max_raw = e.get("AGENTPAY_WEBHOOK_DEDUP_CACHE_MAX")
+        webhook_dedup_cache_max = 100_000
+        if dedup_max_raw and dedup_max_raw.strip():
+            try:
+                webhook_dedup_cache_max = int(dedup_max_raw)
+            except ValueError as err:
+                raise ConfigValidationError(
+                    "AGENTPAY_WEBHOOK_DEDUP_CACHE_MAX must be an integer"
+                ) from err
         raw_cors = e.get("AGENTPAY_CORS_ALLOWED_ORIGINS")
         if raw_cors:
             cors_origins = tuple(x.strip() for x in raw_cors.split(",") if x.strip())
@@ -404,6 +623,59 @@ class AppConfig:
             default=False,
         )
 
+        # 8. Token configuration (ADR-0010)
+        token_issuers_raw = e.get("AGENTPAY_TOKEN_ISSUERS")
+        if token_issuers_raw:
+            token_issuers = tuple(x.strip() for x in token_issuers_raw.split(",") if x.strip())
+        else:
+            token_issuers = ()
+        token_audience = (e.get("AGENTPAY_TOKEN_AUDIENCE") or "agentpay").strip()
+        token_tenant_claim = (e.get("AGENTPAY_TOKEN_TENANT_CLAIM") or "tenant_id").strip()
+        dpop_required = _parse_bool(e.get("AGENTPAY_DPOP_REQUIRED"), default=False)
+        max_agent_lifetime_str = e.get("AGENTPAY_MAX_AGENT_TOKEN_LIFETIME_SECONDS")
+        max_agent_lifetime = int(max_agent_lifetime_str) if max_agent_lifetime_str else 900
+        public_base_url = (
+            e.get("AGENTPAY_PUBLIC_BASE_URL") or "https://api.agentpay.local"
+        ).strip()
+        api_key_auth_enabled = _parse_bool(e.get("AGENTPAY_API_KEY_AUTH_ENABLED"), default=False)
+        allow_api_keys_prod = _parse_bool(
+            e.get("AGENTPAY_ALLOW_API_KEYS_IN_PRODUCTION"), default=False
+        )
+
+        # 9. Shared state & serving (ADR-0011, ADR-0012)
+        max_inflight_str = e.get("AGENTPAY_MAX_INFLIGHT_REQUESTS")
+        max_inflight = int(max_inflight_str) if max_inflight_str else 64
+        drain_timeout = _parse_positive_float(
+            e.get("AGENTPAY_DRAIN_TIMEOUT_SECONDS"),
+            default=25.0,
+            name="AGENTPAY_DRAIN_TIMEOUT_SECONDS",
+        )
+        claim_ttl = _parse_positive_float(
+            e.get("AGENTPAY_CHECKOUT_CLAIM_TTL_SECONDS"),
+            default=300.0,
+            name="AGENTPAY_CHECKOUT_CLAIM_TTL_SECONDS",
+        )
+        body_read_timeout = _parse_positive_float(
+            e.get("AGENTPAY_BODY_READ_TIMEOUT_SECONDS"),
+            default=30.0,
+            name="AGENTPAY_BODY_READ_TIMEOUT_SECONDS",
+        )
+
+        # 10. JEV configuration (ADR-0015)
+        jev_endpoint = (e.get("JEV_ENDPOINT_URL") or "").strip() or None
+        jev_api_key = e.get("JEV_API_KEY")
+
+        # 11. OTLP export configuration (Req 16.1, 16.5, ADR-0014)
+        otel_endpoint = (e.get("OTEL_EXPORTER_OTLP_ENDPOINT") or "").strip() or None
+        otel_max_queue_raw = e.get("AGENTPAY_OTEL_MAX_QUEUE") or e.get("OTEL_BSP_MAX_QUEUE_SIZE")
+        otel_max_queue = 2048
+        if otel_max_queue_raw:
+            try:
+                otel_max_queue = int(otel_max_queue_raw)
+            except ValueError as err:
+                raise ConfigValidationError("AGENTPAY_OTEL_MAX_QUEUE must be an integer") from err
+        otel_sdk_disabled = _parse_bool(e.get("OTEL_SDK_DISABLED"), default=False)
+
         return cls(
             environment=environment,
             payment_provider=payment_provider,
@@ -417,8 +689,15 @@ class AppConfig:
             razorpay_webhook_secret=rzp_wh_secret,
             stripe_api_key=stripe_key,
             stripe_webhook_secret=stripe_wh_secret,
+            generic_webhook_secret=generic_wh_secret,
             require_observability_auth=req_obs,
             log_level=log_level,
+            trusted_proxies=trusted_proxies,
+            x402_signing_secret=x402_signing_secret,
+            supported_currencies=supported_currencies,
+            x402_asset_map=x402_asset_map,
+            ap2_trust_anchors=ap2_trust_anchors,
+            webhook_dedup_cache_max=webhook_dedup_cache_max,
             cors_allowed_origins=cors_origins,
             llm_api_key=llm_key,
             orcarouter_api_key=orcarouter_key,
@@ -435,7 +714,24 @@ class AppConfig:
             model_provider_timeout_seconds=model_provider_timeout,
             model_gateway_timeout_seconds=model_gateway_timeout,
             model_allow_private_network=model_allow_private,
+            jev_endpoint_url=jev_endpoint,
+            jev_api_key=jev_api_key,
+            otel_exporter_otlp_endpoint=otel_endpoint,
+            otel_max_queue=otel_max_queue,
+            otel_sdk_disabled=otel_sdk_disabled,
             live_payments_enabled=live_flag,
+            token_issuers=token_issuers,
+            token_audience=token_audience,
+            token_tenant_claim=token_tenant_claim,
+            dpop_required=dpop_required,
+            max_agent_token_lifetime_seconds=max_agent_lifetime,
+            public_base_url=public_base_url,
+            api_key_auth_enabled=api_key_auth_enabled,
+            allow_api_keys_in_production=allow_api_keys_prod,
+            max_inflight_requests=max_inflight,
+            drain_timeout_seconds=drain_timeout,
+            checkout_claim_ttl_seconds=claim_ttl,
+            body_read_timeout_seconds=body_read_timeout,
         )
 
     def with_overrides(self, **kwargs: Any) -> AppConfig:
@@ -444,9 +740,19 @@ class AppConfig:
 
     def safe_summary(self) -> dict[str, Any]:
         """Expose safe capability and mode names without leaking secrets (§13, AP-005)."""
+        impl_name = PROVIDER_IMPLEMENTATION_NAMES.get(
+            self.payment_provider, self.payment_provider.value
+        )
+        if (
+            self.payment_provider == PaymentProviderType.RAZORPAY
+            and self.environment == Environment.SANDBOX
+        ):
+            impl_name = "RazorpaySandboxProvider"
+
         return {
             "environment": self.environment.value,
             "payment_provider": self.payment_provider.value,
+            "payment_provider_implementation": impl_name,
             "decision_engine": self.decision_engine.value,
             "persistence": "relational" if self.database_url else "in_memory",
             "demo_data_seeded": self.seed_demo_data,
@@ -465,6 +771,9 @@ class AppConfig:
                 ),
                 "openrouter_configured": bool(
                     self.openrouter_api_key and not is_placeholder_secret(self.openrouter_api_key)
+                ),
+                "jev_configured": bool(
+                    self.jev_endpoint_url and not is_placeholder_secret(self.jev_endpoint_url)
                 ),
                 "model_endpoint_configured": bool(self.model_base_url and self.model_name),
             },

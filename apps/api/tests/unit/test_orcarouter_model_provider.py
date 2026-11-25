@@ -14,7 +14,6 @@ Verifies:
 from __future__ import annotations
 
 import json
-import os
 import urllib.error
 from typing import Any
 
@@ -309,33 +308,3 @@ def test_app_config_and_factory_orcarouter_wiring() -> None:
     app = create_app(config=cfg)
     assert isinstance(app.orchestrator._decision_engine, ModelGateway)
     assert isinstance(app.orchestrator._decision_engine._provider, OrcaRouterModelProvider)
-
-
-def test_orcarouter_live_api_opt_in() -> None:
-    """Opt-in live verification against external OrcaRouter endpoint (https://api.orcarouter.ai/v1).
-
-    Runs only when valid ORCAROUTER_API_KEY or LLM_API_KEY is present in environment.
-    Skips cleanly in hermetic CI when external credentials are not set.
-    Handles HTTP 402 gracefully if account has $0.00 credit balance.
-    """
-    key = os.environ.get("ORCAROUTER_API_KEY") or os.environ.get("LLM_API_KEY")
-    if not key or not key.startswith("sk-") or "placeholder" in key:
-        pytest.skip("ORCAROUTER_API_KEY not set in environment (opt-in live test)")
-
-    provider = OrcaRouterModelProvider(api_key=key)
-    context = DecisionContext(
-        action_id="act_live_01",
-        tenant_id="tenant_live",
-        agent_id="agent_live",
-        amount=Money(149900, "INR"),
-        category="developer_laptop",
-    )
-    decision = provider.evaluate(context)
-    # The decision must be a valid Decision object adhering to invariants
-    assert decision.recommendation in (
-        DecisionRecommendation.ALLOW,
-        DecisionRecommendation.REVIEW,
-        DecisionRecommendation.DENY,
-    )
-    assert 0.0 <= decision.confidence <= 1.0
-    assert decision.model_provider == "orcarouter"

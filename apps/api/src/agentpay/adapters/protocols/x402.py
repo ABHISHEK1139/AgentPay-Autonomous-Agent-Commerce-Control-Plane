@@ -19,6 +19,8 @@ from typing import Any
 from agentpay.adapters.protocols.base import (
     BaseProtocolAdapter,
     MalformedPayloadError,
+    MissingCurrencyError,
+    ProtocolTranslationError,
     UnsupportedProtocolVersionError,
     parse_iso_utc,
 )
@@ -29,9 +31,10 @@ from agentpay.domain.action_request import (
     Intent,
     ResourceRef,
 )
+from agentpay.domain.currencies import CurrencyRegistry
 from agentpay.domain.money import Money
 
-SUPPORTED_X402_VERSIONS = frozenset({"1.0", "x402/1.0", "rfc-draft-402"})
+SUPPORTED_X402_VERSIONS = frozenset({"1.0", "x402/1.0", "rfc-draft-402", "2"})
 
 
 @dataclass(frozen=True, slots=True)
@@ -41,7 +44,7 @@ class X402Challenge:
     challenge_id: str
     resource_uri: str
     amount_minor: int
-    currency: str = "INR"
+    currency: str
     payee_id: str = "merchant_payee"
     scheme: str = "agentpay_direct"
 
@@ -106,7 +109,7 @@ X402SettlementProof = X402PaymentResponse
 class X402Adapter(BaseProtocolAdapter[X402ChallengeRequest, X402PaymentResponse]):
     """Adapter translating HTTP 402 micro-payment challenges to and from AgentPay."""
 
-    def __init__(self, signing_secret: str = "default_x402_signing_secret_dev") -> None:
+    def __init__(self, signing_secret: str) -> None:
         self.signing_secret = signing_secret
 
     def parse_payload(self, raw_data: Any) -> X402ChallengeRequest:
@@ -146,10 +149,14 @@ class X402Adapter(BaseProtocolAdapter[X402ChallengeRequest, X402PaymentResponse]
             raise MalformedPayloadError("Amount must be greater than zero (amount_minor)")
         amt = raw_amt
 
-        raw_curr = raw_data.get("currency", "INR")
-        if not isinstance(raw_curr, str) or not raw_curr.strip():
-            raise MalformedPayloadError("currency cannot be empty")
+        raw_curr = raw_data.get("currency")
+        if raw_curr is None or not isinstance(raw_curr, str) or not raw_curr.strip():
+            raise MissingCurrencyError("Missing required 'currency' in x402 payload (§18.11)")
         curr = raw_curr.strip().upper()
+        try:
+            CurrencyRegistry.get(curr)
+        except Exception as err:
+            raise MalformedPayloadError(f"Invalid currency '{curr}': {err}") from err
 
         return X402ChallengeRequest(
             x402_version=version,
@@ -279,6 +286,15 @@ class X402Adapter(BaseProtocolAdapter[X402ChallengeRequest, X402PaymentResponse]
             return False
 
         effective_secret = secret if secret is not None else self.signing_secret
+        # Reject default dev secret tokens (§7.4, F-05)
+        dev_sig = hmac.new(
+            b"default_x402_signing_secret_dev",
+            payload_prefix.encode("utf-8"),
+            hashlib.sha256,
+        ).hexdigest()
+        if hmac.compare_digest(sig, dev_sig):
+            return False
+
         expected_sig = hmac.new(
             effective_secret.encode("utf-8"),
             payload_prefix.encode("utf-8"),
@@ -308,3 +324,25 @@ class X402Adapter(BaseProtocolAdapter[X402ChallengeRequest, X402PaymentResponse]
             return False
 
         return True
+
+    def to_protocol_payload(self, action_request: ActionRequest) -> dict[str, Any]:
+        """Serialize a canonical ActionRequest back into x402 wire payload format (§18.12)."""
+        if not action_request.amount or not action_request.amount.currency:
+            raise ProtocolTranslationError("ActionRequest has no currency for x402 payload")
+
+        resource_uri = action_request.resource.id
+        purpose = action_request.intent.purpose
+
+        return {
+            "x402_version": "1.0",
+            "challenge_id": action_request.action_id,
+            "resource_uri": resource_uri,
+            "payee_id": "merchant_payee",
+            "amount_minor": action_request.amount.minor_units,
+            "currency": action_request.amount.currency,
+            "agent_id": action_request.agent_id,
+            "principal_id": action_request.principal_id,
+            "tenant_id": action_request.tenant_id,
+            "purpose": purpose,
+            "timestamp": action_request.requested_at.isoformat(),
+        }

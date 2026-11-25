@@ -3,12 +3,14 @@
 from __future__ import annotations
 
 from agentpay.infrastructure.database.models import (
+    AcpCheckoutSessionModel,
     AgentModel,
     AgentPermissionsModel,
     ApprovalModel,
     AuditEventModel,
     Base,
     CredentialModel,
+    DpopProofJtiModel,
     EmergencyPauseRecordModel,
     EvidenceModel,
     IdempotencyRecordModel,
@@ -20,6 +22,7 @@ from agentpay.infrastructure.database.models import (
     ProductVariantModel,
     ProviderTransactionMappingModel,
     ProviderWebhookEventModel,
+    RateLimitBucketModel,
     RefundModel,
     TenantModel,
     TenantScopedMixin,
@@ -28,12 +31,14 @@ from agentpay.infrastructure.database.models import (
 )
 
 __all__ = [
+    "AcpCheckoutSessionModel",
     "AgentModel",
     "AgentPermissionsModel",
     "ApprovalModel",
     "AuditEventModel",
     "Base",
     "CredentialModel",
+    "DpopProofJtiModel",
     "EmergencyPauseRecordModel",
     "EvidenceModel",
     "IdempotencyRecordModel",
@@ -45,6 +50,7 @@ __all__ = [
     "ProductVariantModel",
     "ProviderTransactionMappingModel",
     "ProviderWebhookEventModel",
+    "RateLimitBucketModel",
     "RefundModel",
     "TenantModel",
     "TenantScopedMixin",

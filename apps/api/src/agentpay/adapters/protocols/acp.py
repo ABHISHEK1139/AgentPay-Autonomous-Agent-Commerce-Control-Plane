@@ -15,6 +15,8 @@ from typing import Any
 from agentpay.adapters.protocols.base import (
     BaseProtocolAdapter,
     MalformedPayloadError,
+    MissingCurrencyError,
+    ProtocolTranslationError,
     UnsupportedProtocolVersionError,
     parse_iso_utc,
 )
@@ -25,9 +27,10 @@ from agentpay.domain.action_request import (
     Intent,
     ResourceRef,
 )
+from agentpay.domain.currencies import CurrencyRegistry
 from agentpay.domain.money import Money
 
-SUPPORTED_ACP_VERSIONS = frozenset({"1.0", "acp/1.0", "2026-03"})
+SUPPORTED_ACP_VERSIONS = frozenset({"1.0", "acp/1.0", "2026-03", "2026-04-17"})
 
 
 @dataclass(frozen=True, slots=True)
@@ -180,9 +183,16 @@ class AcpAdapter(BaseProtocolAdapter[AcpPurchaseRequest, AcpPurchaseResponse]):
                 if price <= 0:
                     raise MalformedPayloadError("Amount must be greater than zero")
 
-                curr = str(item.get("currency", "INR")).upper()
-                if not curr:
-                    raise ValueError("currency cannot be empty")
+                raw_curr = item.get("currency")
+                if raw_curr is None or not isinstance(raw_curr, str) or not raw_curr.strip():
+                    raise MissingCurrencyError(
+                        f"Cart item #{idx} missing required 'currency' field (§18.11)"
+                    )
+                curr = raw_curr.strip().upper()
+                try:
+                    CurrencyRegistry.get(curr)
+                except Exception as err:
+                    raise MalformedPayloadError(f"Invalid currency '{curr}': {err}") from err
                 currencies.add(curr)
 
                 parsed_items.append(
@@ -196,7 +206,7 @@ class AcpAdapter(BaseProtocolAdapter[AcpPurchaseRequest, AcpPurchaseResponse]):
                         currency=curr,
                     )
                 )
-            except MalformedPayloadError:
+            except (MissingCurrencyError, MalformedPayloadError):
                 raise
             except (KeyError, ValueError, TypeError) as err:
                 raise MalformedPayloadError(f"Invalid cart item #{idx}: {err}") from err
@@ -329,6 +339,55 @@ class AcpAdapter(BaseProtocolAdapter[AcpPurchaseRequest, AcpPurchaseResponse]):
             approval_id=result.approval.approval_id if result.approval else None,
             rejection_reason=result.rejection_reason,
         )
+
+    def to_protocol_payload(self, action_request: ActionRequest) -> dict[str, Any]:
+        """Serialize a canonical ActionRequest back into ACP wire payload format (§18.12)."""
+        if not action_request.amount or not action_request.amount.currency:
+            raise ProtocolTranslationError("ActionRequest has no currency for ACP payload")
+
+        resource_id = action_request.resource.id
+        purpose = action_request.intent.purpose
+        budget_max_minor = (
+            action_request.intent.budget_max.minor_units
+            if action_request.intent.budget_max is not None
+            else None
+        )
+        mode = (
+            "autonomous"
+            if action_request.authorization_mode == AuthorizationMode.AUTONOMOUS
+            else "supervised"
+        )
+
+        return {
+            "acp_version": "2026-04-17",
+            "request_id": action_request.action_id,
+            "buyer": {
+                "tenant_id": action_request.tenant_id,
+                "principal_id": action_request.principal_id,
+                "agent_id": action_request.agent_id,
+            },
+            "cart": {
+                "items": [
+                    {
+                        "product_id": resource_id,
+                        "variant_id": resource_id,
+                        "sku": resource_id,
+                        "name": purpose,
+                        "quantity": 1,
+                        "unit_price_minor": action_request.amount.minor_units,
+                        "currency": action_request.amount.currency.lower(),
+                    }
+                ]
+            },
+            "intent": {
+                "purpose": purpose,
+                "budget_max_minor": budget_max_minor,
+            },
+            "execution": {
+                "mode": mode,
+            },
+            "timestamp": action_request.requested_at.isoformat(),
+        }
 
 
 ACPAdapter = AcpAdapter

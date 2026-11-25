@@ -904,7 +904,7 @@ def test_b_obs_01_observability_and_sbom_access_control(api_client: ApiTestClien
 
     s_s, b_s = api_client.as_unauthenticated().get("/api/v1/security/sbom")
     assert s_s == 200
-    assert b_s["format"] == "CycloneDX-1.5"
+    assert b_s["format"] == "CycloneDX-1.7"
 
     # 2. Even when require_observability_auth=False, invalid/tampered token fails closed (401)
     s_tampered_m, b_tampered_m = api_client.get(
@@ -958,7 +958,7 @@ def test_b_obs_01_observability_and_sbom_access_control(api_client: ApiTestClien
 
     s_hard_admin_s, b_hard_admin_s = hardened_client.as_admin().get("/api/v1/security/sbom")
     assert s_hard_admin_s == 200
-    assert b_hard_admin_s["format"] == "CycloneDX-1.5"
+    assert b_hard_admin_s["format"] == "CycloneDX-1.7"
 
 
 # ===========================================================================

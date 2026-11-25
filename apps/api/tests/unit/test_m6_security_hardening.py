@@ -42,6 +42,7 @@ from agentpay.domain.money import Money
 from agentpay.domain.payments import (
     PaymentAttempt,
     PaymentStatus,
+    ProviderTransactionMapping,
 )
 from agentpay.domain.policy import PolicyDecision
 from agentpay.infrastructure.resilience.circuit_breaker import (
@@ -316,6 +317,17 @@ def test_f21_webhook_error_sanitization_no_exception_leakage() -> None:
     app = create_app(seed_demo_data=True)
     client = ApiTestClient(app).as_agent()
 
+    if app.provider_mapping_repo is not None:
+        app.provider_mapping_repo.save(
+            ProviderTransactionMapping(
+                mapping_id="map_f21_sanitization",
+                tenant_id="tenant_01",
+                attempt_id="att_f21",
+                provider="generic",
+                provider_payment_id="pi_123",
+            )
+        )
+
     # Patch reconciler to raise an unexpected internal exception
     with patch.object(
         app.reconciler,
@@ -368,7 +380,7 @@ def test_f21_observability_auth_enforcement() -> None:
 def test_f22_protocol_amount_validation_harmonization() -> None:
     acp = ACPAdapter()
     uap = UAPAdapter()
-    x402 = X402Adapter()
+    x402 = X402Adapter(signing_secret="test_secret_for_x402_signing_32_bytes_long!")
 
     # ACP rejects <= 0
     with pytest.raises(MalformedPayloadError, match="Amount must be greater than zero"):

@@ -162,6 +162,7 @@ class InMemoryProviderTransactionMappingRepository(ProviderTransactionMappingRep
 
     def __init__(self) -> None:
         self._lock = threading.Lock()
+        self._by_id: dict[str, ProviderTransactionMapping] = {}
         # (provider, provider_transaction_id, provider_account_id) -> ProviderTransactionMapping
         self._by_provider_tx: dict[tuple[str, str, str | None], ProviderTransactionMapping] = {}
         # (tenant_id, attempt_id) -> ProviderTransactionMapping
@@ -169,6 +170,7 @@ class InMemoryProviderTransactionMappingRepository(ProviderTransactionMappingRep
 
     def save(self, mapping: ProviderTransactionMapping) -> None:
         with self._lock:
+            self._by_id[mapping.mapping_id] = mapping
             self._by_provider_tx[
                 (mapping.provider, mapping.provider_payment_id, mapping.provider_account_id)
             ] = mapping
@@ -192,20 +194,41 @@ class InMemoryProviderTransactionMappingRepository(ProviderTransactionMappingRep
         provider_transaction_id: str,
         provider_account_id: str | None = None,
     ) -> ProviderTransactionMapping | None:
+        matches = self.find_all_by_provider_transaction(
+            provider, provider_transaction_id, provider_account_id
+        )
+        return matches[0] if matches else None
+
+    def find_all_by_provider_transaction(
+        self,
+        provider: str,
+        provider_transaction_id: str,
+        provider_account_id: str | None = None,
+    ) -> list[ProviderTransactionMapping]:
+        if not provider or not provider.strip():
+            raise ValueError("provider must not be empty")
         with self._lock:
-            match = self._by_provider_tx.get(
-                (provider, provider_transaction_id, provider_account_id)
-            )
-            if match is not None:
-                return match
-            if provider_account_id is not None:
-                match = self._by_provider_tx.get((provider, provider_transaction_id, None))
-                if match is not None:
-                    return match
-            for (p, tx_id, _), item in self._by_provider_tx.items():
-                if (not provider or p == provider) and tx_id == provider_transaction_id:
-                    return item
-            return None
+            results: list[ProviderTransactionMapping] = []
+            seen_attempts: set[tuple[str, str]] = set()
+            for mapping in self._by_id.values():
+                if mapping.provider != provider:
+                    continue
+                if (
+                    provider_account_id is not None
+                    and mapping.provider_account_id is not None
+                    and mapping.provider_account_id != ""
+                    and mapping.provider_account_id != provider_account_id
+                ):
+                    continue
+                if mapping.provider_payment_id == provider_transaction_id or (
+                    mapping.provider_order_id
+                    and mapping.provider_order_id == provider_transaction_id
+                ):
+                    key = (mapping.tenant_id, mapping.attempt_id)
+                    if key not in seen_attempts:
+                        seen_attempts.add(key)
+                        results.append(mapping)
+            return results
 
     def find_by_attempt_id(
         self,
@@ -261,6 +284,8 @@ class InMemoryProviderWebhookEventRepository(ProviderWebhookEventRepository):
         *,
         event_type: str | None = None,
         trace_id: str | None = None,
+        delivery_id: str | None = None,
+        replay_identity_version: int = 1,
     ) -> tuple[ProviderWebhookEvent, bool]:
         with self._lock:
             if isinstance(provider, ProviderWebhookEvent):
@@ -281,6 +306,8 @@ class InMemoryProviderWebhookEventRepository(ProviderWebhookEventRepository):
                     payload_hash=payload_hash,
                     event_type=event_type,
                     trace_id=trace_id,
+                    delivery_id=delivery_id,
+                    replay_identity_version=replay_identity_version,
                 )
 
             key = (prov, acc_id, evt_id)

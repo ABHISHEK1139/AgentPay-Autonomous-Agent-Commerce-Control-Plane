@@ -267,3 +267,76 @@ def test_application_boundary_checker_allows_valid_application_imports(
         encoding="utf-8",
     )
     assert forbidden_application_imports(compliant) == set()
+
+
+FORBIDDEN_CURRENCY_DEFAULTS = frozenset({"INR", "₹", "USD", "$", "EUR", "€", "GBP", "£"})
+
+
+def check_rate_limiter_classes(path: Path) -> list[str]:
+    violations: list[str] = []
+    tree = ast.parse(path.read_text(encoding="utf-8"), filename=str(path))
+    for node in ast.walk(tree):
+        if isinstance(node, ast.ClassDef) and (
+            node.name.endswith("RateLimiter") or "RateLimiter" in node.name
+        ):
+            violations.append(node.name)
+    return violations
+
+
+def check_currency_defaults(path: Path) -> list[str]:
+    violations: list[str] = []
+    tree = ast.parse(path.read_text(encoding="utf-8"), filename=str(path))
+    for node in ast.walk(tree):
+        if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)):
+            for default in node.args.defaults + [d for d in node.args.kw_defaults if d is not None]:
+                if (
+                    isinstance(default, ast.Constant)
+                    and isinstance(default.value, str)
+                    and default.value in FORBIDDEN_CURRENCY_DEFAULTS
+                ):
+                    violations.append(f"{node.name} default={default.value}")
+        elif (
+            isinstance(node, ast.AnnAssign)
+            and node.value is not None
+            and isinstance(node.value, ast.Constant)
+            and isinstance(node.value.value, str)
+            and node.value.value in FORBIDDEN_CURRENCY_DEFAULTS
+        ):
+            violations.append(f"field default={node.value.value}")
+    return violations
+
+
+def test_no_rate_limiter_implementation_in_domain() -> None:
+    """Requirement 13.6 (§10): Domain package must not contain rate-limiter implementation classes."""
+    violations: dict[str, list[str]] = {}
+    for path in python_files(DOMAIN_PACKAGE):
+        found = check_rate_limiter_classes(path)
+        if found:
+            violations[str(path.relative_to(SOURCE_ROOT))] = found
+    assert not violations, f"Rate-limiter implementation classes found in domain: {violations}"
+
+
+def test_no_default_currency_literals_in_domain() -> None:
+    """Requirement 1.3 (§122, §123): Domain must not use hard-coded currency codes or symbols as defaults."""
+    violations: dict[str, list[str]] = {}
+    for path in python_files(DOMAIN_PACKAGE):
+        if path.name == "currencies.py":
+            continue
+        found = check_currency_defaults(path)
+        if found:
+            violations[str(path.relative_to(SOURCE_ROOT))] = found
+    assert not violations, f"Default currency literals found in domain: {violations}"
+
+
+def test_rate_limiter_checker_catches_domain_implementation(tmp_path: Path) -> None:
+    offender = tmp_path / "bad_limiter.py"
+    offender.write_text("class InMemoryRateLimiter:\n    pass\n", encoding="utf-8")
+    assert check_rate_limiter_classes(offender) == ["InMemoryRateLimiter"]
+
+
+def test_currency_default_checker_catches_defaults(tmp_path: Path) -> None:
+    offender = tmp_path / "bad_currency.py"
+    offender.write_text(
+        'def make_money(currency: str = "INR") -> None:\n    pass\n', encoding="utf-8"
+    )
+    assert check_currency_defaults(offender) == ["make_money default=INR"]

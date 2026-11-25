@@ -49,7 +49,7 @@ def run_tests() -> dict[str, Any]:
     acp = ACPAdapter()
     ap2 = AP2Adapter()
     uap = UAPAdapter()
-    x402 = X402Adapter()
+    x402 = X402Adapter(signing_secret="test_secret_for_x402_signing_32_bytes_long!")
     orch, *_ = setup_orchestrator()
     app = AgentPayApiApp(orchestrator=orch)
     client = ApiTestClient(app).as_buyer()
@@ -1277,6 +1277,7 @@ def run_tests() -> dict[str, Any]:
                 "payment_request_id": "no_payer",
                 "payee": {"merchant_id": "m", "order_ref": "o"},
                 "amount_minor": 100,
+                "currency": "INR",
             }
         )
         record(
@@ -1332,6 +1333,7 @@ def run_tests() -> dict[str, Any]:
                 "payer": {"agent_id": "a", "tenant_id": "t"},
                 "payee": {"merchant_id": "m", "order_ref": "o"},
                 "amount_minor": 100,
+                "currency": "INR",
             }
         )
         record(
@@ -1643,6 +1645,7 @@ def run_tests() -> dict[str, Any]:
                 "payer": {"principal_id": "p", "agent_id": "a"},
                 "payee": {"merchant_id": "m", "order_ref": "o"},
                 "amount_minor": 100,
+                "currency": "INR",
             }
         )
         record(
@@ -1676,6 +1679,7 @@ def run_tests() -> dict[str, Any]:
                 "payer": {"principal_id": "p", "agent_id": "a", "tenant_id": ""},
                 "payee": {"merchant_id": "m", "order_ref": "o"},
                 "amount_minor": 100,
+                "currency": "INR",
             }
         )
         record(
@@ -1819,6 +1823,7 @@ def run_tests() -> dict[str, Any]:
                 "payer": {"principal_id": "p", "agent_id": "a", "tenant_id": "t"},
                 "payee": {"merchant_id": "m", "order_ref": "o"},
                 "amount_minor": 100,
+                "currency": "INR",
             }
         )
         record(
@@ -1855,6 +1860,7 @@ def run_tests() -> dict[str, Any]:
                 "payer": {"principal_id": "p", "agent_id": "a", "tenant_id": "t"},
                 "payee": {"merchant_id": "m", "order_ref": "o"},
                 "amount_minor": 100,
+                "currency": "INR",
             }
         )
         has_valid_until = hasattr(req_ap2_expired, "valid_until")
@@ -1889,6 +1895,7 @@ def run_tests() -> dict[str, Any]:
                 "payer": {"principal_id": "p", "agent_id": "a", "tenant_id": "t"},
                 "payee": {"merchant_id": "m", "order_ref": "o"},
                 "amount_minor": 100,
+                "currency": "INR",
             }
         )
         record(
@@ -2408,6 +2415,7 @@ def run_tests() -> dict[str, Any]:
                 "payer": {"principal_id": "p", "agent_id": "a", "tenant_id": "t"},
                 "payee": {"merchant_id": "m", "order_ref": "o"},
                 "amount_minor": 100,
+                "currency": "INR",
                 "constraints": {"max_authorized_minor": -1000},
             }
         )

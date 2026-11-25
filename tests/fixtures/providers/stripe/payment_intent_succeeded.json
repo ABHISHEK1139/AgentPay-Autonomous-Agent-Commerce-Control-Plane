@@ -1,0 +1,57 @@
+{
+  "id": "evt_sample_pi_succeeded_01",
+  "object": "event",
+  "api_version": "2024-06-20",
+  "created": 1716982400,
+  "type": "payment_intent.succeeded",
+  "data": {
+    "object": {
+      "id": "pi_sample_succeeded_01",
+      "object": "payment_intent",
+      "amount": 2000,
+      "amount_capturable": 0,
+      "amount_received": 2000,
+      "application": null,
+      "application_fee_amount": null,
+      "canceled_at": null,
+      "cancellation_reason": null,
+      "capture_method": "automatic",
+      "client_secret": null,
+      "confirmation_method": "automatic",
+      "created": 1716982400,
+      "currency": "usd",
+      "customer": null,
+      "description": "AgentPay purchase transaction",
+      "invoice": null,
+      "last_payment_error": null,
+      "latest_charge": "ch_sample_succeeded_01",
+      "livemode": false,
+      "metadata": {
+        "tenant_id": "tenant_01"
+      },
+      "next_action": null,
+      "on_behalf_of": null,
+      "payment_method": "pm_sample_card_01",
+      "payment_method_types": [
+        "card"
+      ],
+      "processing": null,
+      "receipt_email": null,
+      "review": null,
+      "setup_future_usage": null,
+      "shipping": null,
+      "source": null,
+      "statement_descriptor": null,
+      "statement_descriptor_suffix": null,
+      "status": "succeeded",
+      "transfer_data": null,
+      "transfer_group": null
+    }
+  },
+  "livemode": false,
+  "pending_webhooks": 1,
+  "request": {
+    "id": "req_sample_01",
+    "idempotency_key": "idem_sample_01"
+  }
+}

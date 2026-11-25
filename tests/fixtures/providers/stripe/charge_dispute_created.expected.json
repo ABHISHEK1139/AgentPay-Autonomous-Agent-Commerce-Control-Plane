@@ -1,0 +1,10 @@
+{
+  "provider": "stripe",
+  "api_version": "2024-06-20",
+  "raw_event_type": "charge.dispute.created",
+  "canonical_event_type": "payment.disputed",
+  "amount_minor": 2000,
+  "currency": "USD",
+  "provider_payment_id": "pi_sample_disputed_01",
+  "provider_order_id": null
+}

@@ -1,8 +1,9 @@
 # AgentPay — Component Integration Matrix
 
-> **Document Status**: Production Reference Specification  
-> **Governing Specifications**: `AgentPay_Implementation_Remediation_Report.md` (§4 Deliverable 1), `AGENTS.md` (§8, §10, §39, §49, §151)  
-> **Last Verified**: Oct 16, 2026 (local hermetic and adversarial verification)
+> **Historical Snapshot Notice (Superseded by Milestone G4 / M2d)**: This matrix reflects an earlier `2026-10-16` snapshot (`Stripe Simulator`, `Migrations 0001-0007`, `CycloneDX 1.5`, `AGENTPAY_TOKEN_SECRET`, single `/api/v1/webhooks/payments` route). Since then, `StripeTestModeProvider`, `JEVDecisionEngine`, `JwtTokenValidator` + DPoP (`ADR-0010`), Alembic migrations `0008`–`0009`, `/api/v1/webhooks/{razorpay,stripe}` (`ADR-0008`), `AsgiServingApp`, and `CycloneDX 1.7` (59 components) have been implemented. See [`docs/engineering/current-state.md`](current-state.md) and [`docs/engineering/gap-closure-report.md`](gap-closure-report.md) for current verified status.  
+> **Document Status**: Historical Reference Snapshot (2026-10-16)  
+> **Governing Specifications**: `AGENTS.md` (§8, §10, §39, §49, §151)  
+> **Last Verified**: Oct 16, 2026 (see `current-state.md` for 2026-11-25 M2d refresh)
 
 ---
 

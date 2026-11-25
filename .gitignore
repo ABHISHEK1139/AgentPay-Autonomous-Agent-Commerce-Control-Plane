@@ -19,6 +19,8 @@ htmlcov/
 .vscode/
 node_modules/
 .agents/
+.kiro/
+.cache/
 *.db
 *.sqlite
 *.sqlite3

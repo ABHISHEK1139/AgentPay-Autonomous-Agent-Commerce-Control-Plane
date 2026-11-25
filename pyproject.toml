@@ -9,6 +9,14 @@ dependencies = [
     "alembic>=1.20.0",
     "psycopg[binary]>=3.2.0",
     "sqlalchemy>=2.1.4",
+    "PyJWT[crypto]>=2.14.0,<3",
+    "uvicorn>=0.30.0,<0.55",
+]
+
+[project.optional-dependencies]
+otel = [
+    "opentelemetry-sdk>=1.45.2,<2",
+    "opentelemetry-exporter-otlp-proto-http>=1.45.2,<2",
 ]
 
 [project.scripts]
@@ -20,6 +28,7 @@ dev = [
     "hypothesis>=6.100",
     "ruff>=0.6",
     "mypy>=1.11",
+    "jsonschema>=4.26.0,<5",
 ]
 
 [build-system]
@@ -27,7 +36,7 @@ requires = ["hatchling"]
 build-backend = "hatchling.build"
 
 [tool.hatch.build.targets.wheel]
-packages = ["apps/api/src/agentpay", "apps/worker/src/agentpay_worker"]
+packages = ["apps/api/src/agentpay", "apps/worker/src/agentpay_worker", "packages/sdk/src/agentpay_sdk"]
 
 [tool.ruff]
 line-length = 100
@@ -50,14 +59,17 @@ select = [
     "SIM",      # simplify
     "PTH",      # pathlib
     "RUF",
+    "S",        # flake8-bandit (F-16)
 ]
 ignore = [
     "E501",
 ]
 
 [tool.ruff.lint.per-file-ignores]
-"apps/api/tests/**" = ["S101"]
-"apps/api/src/agentpay/cli.py" = ["T201"]
+"apps/api/tests/**" = ["S101", "S104", "S105", "S106", "S107", "S108", "S310", "S311", "S603", "S607"]
+"tests/**" = ["S101", "S104", "S105", "S106", "S107", "S110", "S310", "S311", "T201"]
+"scripts/**" = ["T201", "S105", "S106", "S107", "S310", "S311", "S603", "S607"]
+"apps/api/src/agentpay/cli.py" = ["T201", "S310"]
 
 [tool.mypy]
 python_version = "3.12"
@@ -70,6 +82,7 @@ files = [
     "infrastructure",
     "scripts",
     "packages",
+    "conftest.py",
 ]
 warn_unreachable = true
 disallow_any_explicit = false
@@ -81,8 +94,12 @@ ignore_missing_imports = true
 
 [tool.pytest.ini_options]
 minversion = "8.0"
-testpaths = ["apps/api/tests"]
-pythonpath = ["apps/api/src", "."]
+testpaths = ["apps/api/tests", "apps/api/tests/contract"]
+pythonpath = ["apps/api/src", "apps/api/tests", "packages/sdk/src", "."]
 addopts = "-ra --strict-markers --strict-config"
 xfail_strict = true
 filterwarnings = ["error"]
+markers = [
+    "live: opt-in test that calls a real external test-mode service; skipped unless AGENTPAY_RUN_LIVE=1 and the named credentials are set",
+    "postgres: opt-in integration test against a real PostgreSQL database; skipped unless AGENTPAY_TEST_POSTGRES_URL is set",
+]

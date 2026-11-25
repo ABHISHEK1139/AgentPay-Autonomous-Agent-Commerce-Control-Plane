@@ -239,6 +239,6 @@ Merchant status changes emit audit events in the tamper-evident ledger:
 ---
 
 ## 8. Related References & Runbooks
-- [06-cross-tenant-incident-runbook.md](file:///docs/runbooks/06-cross-tenant-incident-runbook.md) — Multi-tenant data segregation.
-- [07-rate-limit-abuse-mitigation-runbook.md](file:///docs/runbooks/07-rate-limit-abuse-mitigation-runbook.md) — Rate limiting abusive requests.
-- [docs/operations/incident-runbook.md](file:///docs/operations/incident-runbook.md) — General incident framework.
+- [06-cross-tenant-incident-runbook.md](06-cross-tenant-incident-runbook.md) — Multi-tenant data segregation.
+- [07-rate-limit-abuse-mitigation-runbook.md](07-rate-limit-abuse-mitigation-runbook.md) — Rate limiting abusive requests.
+- [docs/operations/incident-runbook.md](../operations/incident-runbook.md) — General incident framework.

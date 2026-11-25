@@ -1,0 +1,70 @@
+{
+  "entity": "event",
+  "account_id": "acc_sample_merchant_01",
+  "event": "refund.processed",
+  "contains": [
+    "refund",
+    "payment"
+  ],
+  "payload": {
+    "refund": {
+      "entity": {
+        "id": "rfnd_sample_01",
+        "entity": "refund",
+        "amount": 299900,
+        "currency": "INR",
+        "payment_id": "pay_sample_flow_01",
+        "notes": {
+          "tenant_id": "tenant_01"
+        },
+        "receipt": "rcpt_refund_sample_01",
+        "acquirer_data": {
+          "arn": "100000000000"
+        },
+        "created_at": 1716982420,
+        "batch_id": null,
+        "status": "processed",
+        "speed_processed": "normal",
+        "speed_requested": "normal"
+      }
+    },
+    "payment": {
+      "entity": {
+        "id": "pay_sample_flow_01",
+        "entity": "payment",
+        "amount": 299900,
+        "currency": "INR",
+        "status": "refunded",
+        "order_id": "order_sample_flow_01",
+        "invoice_id": null,
+        "international": false,
+        "method": "card",
+        "amount_refunded": 299900,
+        "refund_status": "full",
+        "captured": true,
+        "description": "AgentPay Refunded Payment",
+        "card_id": "card_sample_01",
+        "bank": null,
+        "wallet": null,
+        "vpa": null,
+        "email": null,
+        "contact": null,
+        "notes": {
+          "tenant_id": "tenant_01"
+        },
+        "fee": 5998,
+        "tax": 915,
+        "error_code": null,
+        "error_description": null,
+        "error_source": null,
+        "error_step": null,
+        "error_reason": null,
+        "acquirer_data": {
+          "auth_code": "654321"
+        },
+        "created_at": 1716982405
+      }
+    }
+  },
+  "created_at": 1716982420
+}

@@ -1,6 +1,10 @@
 """Milestone 3 Empirical Sandbox & Runtime Configuration Stress Harness (§10, §39, §41, §43, §60, §61, §151, §152, AP-004, AP-005).
 
-Exhaustively verifies Milestone 3 security invariants across 6 adversarial probes:
+Updated for G1 security contracts (F-21, ADR-0013):
+- ``GET /api/v1/system/config`` requires authenticated ``ADMIN`` or ``AGENT_OPERATOR`` role
+  and rejects anonymous callers with HTTP 401 (F-21).
+
+Exhaustively verifies Milestone 3 security invariants across 7 adversarial probes:
 1. Probe 1: Sandbox Credential Rejection:
    - RazorpaySandboxProvider and AppConfig reject empty keys, missing secrets, and placeholder
      keys/secrets with clear configuration errors.
@@ -17,8 +21,8 @@ Exhaustively verifies Milestone 3 security invariants across 6 adversarial probe
    - Configuring live_payments_enabled=True or live provider modes fails fast at startup with
      LivePaymentDisabledError.
 6. Probe 6: Diagnostics Secret Leakage Check:
-   - Query GET /api/v1/system/config and inspect all returned fields/nested objects.
-     Verify that zero secrets, API keys, or webhook secrets appear in the response payload.
+   - Verify anonymous GET /api/v1/system/config fails closed (401) and authenticated admin query
+     returns zero secrets, API keys, or webhook secrets in the response payload.
 7. Probe 7: Refund Invariants & Receipt Length Constraint (§44, AP-004):
    - Verify safe receipt length shortening (<= 40 chars), currency match, balance bounds,
      tenant ownership, and non-positive amount rejection in Razorpay sandbox.
@@ -623,10 +627,25 @@ def probe_6_diagnostics_secret_leakage_check() -> dict[str, Any]:
         llm_api_key=canary_secrets["llm_key"],
     )
 
+    from agentpay.api.app import ApiTestClient
+
     app = create_app(config=config)
 
-    # 6.1 Inspect GET /api/v1/system/config
-    status_code, config_body = app.handle_request("GET", "/api/v1/system/config", headers={})
+    # 6.1 Anonymous GET /api/v1/system/config must fail closed with 401 (F-21, ADR-0013)
+    anon_status, _ = app.handle_request("GET", "/api/v1/system/config", headers={})
+    if anon_status != 401:
+        log(
+            f"  [-] FAIL: Anonymous /api/v1/system/config returned HTTP {anon_status}, expected 401"
+        )
+        results["checks"].append({"test": "system_config_anonymous_401", "status": "FAIL"})
+        results["passed"] = False
+    else:
+        results["checks"].append({"test": "system_config_anonymous_401", "status": "PASS"})
+
+    # 6.1b Inspect GET /api/v1/system/config as authenticated ADMIN (F-21)
+    admin_client = ApiTestClient(app).as_admin()
+    admin_resp = admin_client.get("/api/v1/system/config")
+    status_code, config_body = admin_resp.status_code, admin_resp.body
     if status_code != 200:
         log(f"  [-] FAIL: /api/v1/system/config returned HTTP {status_code}")
         results["checks"].append({"test": "system_config_status_200", "status": "FAIL"})

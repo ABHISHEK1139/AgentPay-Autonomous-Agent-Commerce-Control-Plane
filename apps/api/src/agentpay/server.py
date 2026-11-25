@@ -108,19 +108,19 @@ def create_request_handler(
         def do_DELETE(self) -> None:
             self._handle_request("DELETE")
 
+        def do_PATCH(self) -> None:
+            self._handle_request("PATCH")
+
         def _drain_and_close(self) -> None:
             self.close_connection = True
-            try:
+            with contextlib.suppress(Exception):
                 self.connection.setblocking(False)
                 while True:
                     chunk = self.connection.recv(4096)
                     if not chunk:
                         break
-            except Exception:
-                pass
-            finally:
-                with contextlib.suppress(Exception):
-                    self.connection.setblocking(True)
+            with contextlib.suppress(Exception):
+                self.connection.setblocking(True)
 
         def _handle_request(self, method: str) -> None:
             clean_path = self.path.split("?")[0]
@@ -129,6 +129,7 @@ def create_request_handler(
             is_api_route = (
                 clean_path.startswith("/api/")
                 or clean_path.startswith("/agent/")
+                or clean_path.startswith("/.well-known/")
                 or clean_path == "/openapi.json"
                 or clean_path == "/metrics"
             )
@@ -268,11 +269,21 @@ def create_request_handler(
 
             # 4. Convert headers to dictionary
             headers_dict = {k.lower(): v for k, v in self.headers.items()}
+            peer_addr = (
+                self.client_address[0]
+                if hasattr(self, "client_address") and self.client_address
+                else None
+            )
 
             # 5. Dispatch to AgentPay application (query string stripped so routes
             # with query parameters still match)
             response = app.handle_request(
-                method, clean_path, headers_dict, json_body, raw_body=raw_bytes
+                method,
+                clean_path,
+                headers_dict,
+                json_body,
+                raw_body=raw_bytes,
+                peer_address=peer_addr,
             )
             status_code, response_body = response
 
@@ -338,6 +349,11 @@ def create_request_handler(
             file_bytes = target_file.read_bytes()
             self.send_response(200)
             self._send_cors_headers()
+            self._send_security_headers()
+            self.send_header(
+                "Content-Security-Policy",
+                "default-src 'self'; script-src 'self'; style-src 'self'; img-src 'self' data:; connect-src 'self'; frame-ancestors 'none'; base-uri 'none'; form-action 'self'",
+            )
             self.send_header("Content-Type", content_type)
             self.send_header("Content-Length", str(len(file_bytes)))
             self.end_headers()

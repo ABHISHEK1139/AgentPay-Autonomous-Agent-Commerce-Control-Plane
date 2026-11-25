@@ -9,10 +9,11 @@ captures, or refunds — reconciliation observes, it does not move money.
 from __future__ import annotations
 
 import uuid
+from datetime import UTC, datetime
 from typing import Any
 
 from agentpay.application.ports.audit_port import AuditLedger
-from agentpay.application.ports.commerce_port import InventoryRepository
+from agentpay.application.ports.commerce_port import CartRepository, InventoryRepository
 from agentpay.application.ports.payment_port import (
     OrderRepository,
     PaymentProvider,
@@ -22,6 +23,7 @@ from agentpay.application.ports.payment_port import (
     RefundRepository,
 )
 from agentpay.domain.audit import AuditEventType
+from agentpay.domain.cart import CartStatus
 from agentpay.domain.errors import CrossTenantAccessError, InvalidPaymentError
 from agentpay.domain.payments import (
     Order,
@@ -45,6 +47,7 @@ class PaymentReconciler:
         provider_mapping_repo: ProviderTransactionMappingRepository | None = None,
         webhook_event_repo: ProviderWebhookEventRepository | None = None,
         refund_repo: RefundRepository | None = None,
+        cart_repo: CartRepository | None = None,
     ) -> None:
         self._provider = payment_provider
         self._repo = payment_repo
@@ -55,6 +58,57 @@ class PaymentReconciler:
         self._provider_mapping_repo = provider_mapping_repo
         self._webhook_event_repo = webhook_event_repo
         self._refund_repo = refund_repo
+        self._cart_repo = cart_repo
+
+    def reconcile_stale_checkout_claim(
+        self,
+        tenant_id: str,
+        cart_id: str,
+        ttl_seconds: float = 300.0,
+        now: datetime | None = None,
+    ) -> bool:
+        """Reconcile stale cart checkout claims (Req 13.3).
+
+        If the checkout claim is older than ttl_seconds, verifies with the payment
+        provider / payment repo before releasing the cart back to ACTIVE.
+        Returns True if a stale claim was released back to ACTIVE, False otherwise.
+        """
+        if self._cart_repo is None:
+            return False
+
+        cart = self._cart_repo.get(tenant_id, cart_id)
+        if cart is None or cart.status != CartStatus.PROCESSING:
+            return False
+
+        if cart.checkout_claimed_at is None:
+            return False
+
+        now_dt = now or datetime.now(UTC)
+        claimed_at = (
+            cart.checkout_claimed_at
+            if cart.checkout_claimed_at.tzinfo is not None
+            else cart.checkout_claimed_at.replace(tzinfo=UTC)
+        )
+        elapsed = (now_dt - claimed_at).total_seconds()
+        if elapsed <= ttl_seconds:
+            return False
+
+        # Stale claim detected. Check if any payment was created for this cart/claim
+        # Query provider or repo by claim_id / cart_id
+        if self._payment_repo is not None:
+            existing_payments = (
+                self._payment_repo.list_for_resource(tenant_id, "cart", cart_id)
+                if hasattr(self._payment_repo, "list_for_resource")
+                else []
+            )
+            for p in existing_payments:
+                if p.status in (PaymentStatus.CAPTURED, PaymentStatus.PENDING):
+                    # Payment in flight or captured; do not release
+                    return False
+
+        # Safe to release cart back to ACTIVE
+        self._cart_repo.mark_active(tenant_id, cart_id)
+        return True
 
     def reconcile_unknown_payment(self, tenant_id: str, attempt_id: str) -> PaymentAttempt:
         """Return the authoritative status of an attempt, querying the provider only if UNKNOWN."""
@@ -167,9 +221,30 @@ class PaymentReconciler:
                 )
             effective_tenant = mapping.tenant_id
             effective_attempt_id = mapping.attempt_id
+        elif self._provider_mapping_repo is not None:
+            # Unmapped in configured mapping repo: fail-closed quarantine (§41, §49, AP-001)
+            if self._audit_ledger is not None:
+                self._audit_ledger.record_event(
+                    event_type=AuditEventType.SECURITY_ALERT,
+                    action_id=f"quarantine_{uuid.uuid4().hex[:12]}",
+                    tenant_id="SYSTEM",
+                    actor="webhook_quarantine",
+                    data={
+                        "reason": "UNRESOLVED_WEBHOOK_TRANSACTION",
+                        "provider": provider,
+                        "provider_payment_id": prov_tx_id or candidate_attempt_id,
+                        "event_type": event_type,
+                    },
+                    trace_id=effective_trace_id,
+                )
+            return {
+                "status": "QUARANTINED",
+                "reason": "UNRESOLVED_WEBHOOK_TRANSACTION",
+                "provider": provider,
+                "provider_payment_id": prov_tx_id or candidate_attempt_id,
+            }
         elif not effective_tenant:
-            # Unmapped & unauthenticated: fail-closed quarantine (§41, §49, AP-001)
-            # Emit security alert under "SYSTEM" without mutating orders/inventory
+            # Unauthenticated without mapping repo: fail-closed quarantine (§41, §49, AP-001)
             if self._audit_ledger is not None:
                 self._audit_ledger.record_event(
                     event_type=AuditEventType.SECURITY_ALERT,
@@ -229,25 +304,83 @@ class PaymentReconciler:
                     single = self._order_repo.get(effective_tenant, order_id)
                     if single is not None:
                         orders = [single]
-            if not orders:
-                if hasattr(self._order_repo, "find_by_payment_attempt"):
-                    single = self._order_repo.find_by_payment_attempt(
-                        effective_tenant, effective_attempt_id
-                    )
-                    if single is not None:
-                        orders = [single]
-                elif hasattr(self._order_repo, "_orders"):
-                    for candidate in self._order_repo._orders.get(effective_tenant, {}).values():
-                        if (
-                            candidate.payment_attempt_id == effective_attempt_id
-                            or candidate.order_id == effective_attempt_id
-                        ):
-                            orders.append(candidate)
+            if not orders and hasattr(self._order_repo, "find_by_payment_attempt"):
+                single = self._order_repo.find_by_payment_attempt(
+                    effective_tenant, effective_attempt_id
+                )
+                if single is not None:
+                    orders = [single]
         order: Order | None = orders[0] if orders else None
 
         refund: Refund | None = None
 
-        if event_type == "payment.captured":
+        if event_type == "payment.authorized":
+            if attempt.status is PaymentStatus.CAPTURED:
+                # Confluent out-of-order delivery (Req 22.6): authorized after captured is recorded & ignored
+                return {
+                    "status": "PROCESSED",
+                    "tenant_id": effective_tenant,
+                    "event_type": event_type,
+                    "attempt_id": effective_attempt_id,
+                    "payment_status": attempt.status.value,
+                    "order_id": order.order_id if order else None,
+                    "order_status": order.status.value if order else None,
+                    "refund_id": None,
+                }
+            if attempt.status is PaymentStatus.AUTHORIZED:
+                return {
+                    "status": "PROCESSED",
+                    "tenant_id": effective_tenant,
+                    "event_type": event_type,
+                    "attempt_id": effective_attempt_id,
+                    "payment_status": attempt.status.value,
+                    "order_id": order.order_id if order else None,
+                    "order_status": order.status.value if order else None,
+                    "refund_id": None,
+                }
+            if attempt.status in (
+                PaymentStatus.FAILED,
+                PaymentStatus.DECLINED,
+                PaymentStatus.REFUNDED,
+                PaymentStatus.PARTIALLY_REFUNDED,
+            ):
+                raise InvalidPaymentError(
+                    f"Cannot authorize payment '{effective_attempt_id}' in status '{attempt.status.value}'"
+                )
+
+            updated_attempt = attempt.transition_to(
+                PaymentStatus.AUTHORIZED, provider_payment_id=provider_payment_id
+            )
+            self._repo.save(effective_tenant, updated_attempt)
+            if self._audit_ledger is not None:
+                auth_evt = getattr(
+                    AuditEventType, "PAYMENT_AUTHORIZED", AuditEventType.PAYMENT_CREATED
+                )
+                self._audit_ledger.record_event(
+                    event_type=auth_evt,
+                    action_id=attempt.intent_id,
+                    tenant_id=effective_tenant,
+                    actor="provider_webhook",
+                    data={
+                        "attempt_id": effective_attempt_id,
+                        "provider_payment_id": provider_payment_id,
+                        "status": PaymentStatus.AUTHORIZED.value,
+                    },
+                    agent_id=order.agent_id if order else None,
+                    trace_id=effective_trace_id,
+                )
+            return {
+                "status": "PROCESSED",
+                "tenant_id": effective_tenant,
+                "event_type": event_type,
+                "attempt_id": effective_attempt_id,
+                "payment_status": updated_attempt.status.value,
+                "order_id": order.order_id if order else None,
+                "order_status": order.status.value if order else None,
+                "refund_id": None,
+            }
+
+        elif event_type == "payment.captured":
             captured_amount_raw: Any = None
             for candidate in (
                 payload.get("amount_minor"),
@@ -273,10 +406,9 @@ class PaymentReconciler:
                         f"Webhook captured amount {captured_amount_raw} does not match "
                         f"authorized amount {attempt.amount.minor_units}"
                     )
-            if (
-                captured_currency_raw is not None
-                and str(captured_currency_raw).upper() != attempt.amount.currency
-            ):
+            if not captured_currency_raw:
+                raise InvalidPaymentError("Webhook captured currency is missing or invalid")
+            if str(captured_currency_raw).upper() != attempt.amount.currency:
                 raise InvalidPaymentError(
                     f"Webhook captured currency '{captured_currency_raw}' does not match "
                     f"authorized currency '{attempt.amount.currency}'"
@@ -291,14 +423,15 @@ class PaymentReconciler:
                 )
 
             if attempt.status is PaymentStatus.CAPTURED:
-                if (
-                    order is not None
-                    and self._order_repo is not None
-                    and order.status is OrderStatus.PENDING_PAYMENT
-                ):
-                    confirmed_order = order.confirm(payment_attempt_id=effective_attempt_id)
-                    self._order_repo.save(effective_tenant, confirmed_order)
-                    order = confirmed_order
+                if self._order_repo is not None:
+                    for ord_item in orders:
+                        if ord_item.status is OrderStatus.PENDING_PAYMENT:
+                            confirmed_order = ord_item.confirm(
+                                payment_attempt_id=effective_attempt_id
+                            )
+                            self._order_repo.save(effective_tenant, confirmed_order)
+                            if order is not None and ord_item.order_id == order.order_id:
+                                order = confirmed_order
                 return {
                     "status": "PROCESSED",
                     "event_type": event_type,
@@ -315,14 +448,13 @@ class PaymentReconciler:
             )
             self._repo.save(effective_tenant, updated_attempt)
 
-            if (
-                order is not None
-                and self._order_repo is not None
-                and order.status is OrderStatus.PENDING_PAYMENT
-            ):
-                confirmed_order = order.confirm(payment_attempt_id=effective_attempt_id)
-                self._order_repo.save(effective_tenant, confirmed_order)
-                order = confirmed_order
+            if self._order_repo is not None:
+                for ord_item in orders:
+                    if ord_item.status is OrderStatus.PENDING_PAYMENT:
+                        confirmed_order = ord_item.confirm(payment_attempt_id=effective_attempt_id)
+                        self._order_repo.save(effective_tenant, confirmed_order)
+                        if order is not None and ord_item.order_id == order.order_id:
+                            order = confirmed_order
 
             if self._audit_ledger is not None:
                 self._audit_ledger.record_event(
@@ -352,19 +484,19 @@ class PaymentReconciler:
 
             if attempt.status in (PaymentStatus.FAILED, PaymentStatus.DECLINED):
                 if orders and self._order_repo is not None:
-                    updated_orders: list[Order] = []
+                    modified_order_list: list[Order] = []
                     for ord_item in orders:
                         if ord_item.status is OrderStatus.PENDING_PAYMENT:
                             cancelled_ord = ord_item.cancel(reason=failure_reason)
                             self._order_repo.save(effective_tenant, cancelled_ord)
-                            updated_orders.append(cancelled_ord)
+                            modified_order_list.append(cancelled_ord)
                             if self._inventory_repo is not None:
                                 self._inventory_repo.release(
                                     effective_tenant, ord_item.variant_id, ord_item.quantity
                                 )
                         else:
-                            updated_orders.append(ord_item)
-                    orders = updated_orders
+                            modified_order_list.append(ord_item)
+                    orders = modified_order_list
                     order = orders[0] if orders else None
                 return {
                     "status": "PROCESSED",
@@ -383,12 +515,12 @@ class PaymentReconciler:
             self._repo.save(effective_tenant, updated_attempt)
 
             if orders and self._order_repo is not None:
-                updated_orders = []
+                modified_order_list = []
                 for ord_item in orders:
                     if ord_item.status is OrderStatus.PENDING_PAYMENT:
                         cancelled_ord = ord_item.cancel(reason=failure_reason)
                         self._order_repo.save(effective_tenant, cancelled_ord)
-                        updated_orders.append(cancelled_ord)
+                        modified_order_list.append(cancelled_ord)
 
                         # SAGA compensation: release reserved inventory
                         if self._inventory_repo is not None:
@@ -409,8 +541,8 @@ class PaymentReconciler:
                                 trace_id=effective_trace_id,
                             )
                     else:
-                        updated_orders.append(ord_item)
-                orders = updated_orders
+                        modified_order_list.append(ord_item)
+                orders = modified_order_list
                 order = orders[0] if orders else None
             elif self._inventory_repo is not None:
                 variant_id = str(payload.get("variant_id") or data_dict.get("variant_id") or "")
@@ -444,8 +576,22 @@ class PaymentReconciler:
                     f"Cannot refund payment '{effective_attempt_id}' in status '{attempt.status.value}'; only CAPTURED payments can be refunded"
                 )
 
+            existing_refund_id = payload.get("refund_id") or data_dict.get("refund_id")
+            if existing_refund_id and self._refund_repo is not None:
+                prior_refund = self._refund_repo.get(effective_tenant, str(existing_refund_id))
+                if prior_refund is not None:
+                    return {
+                        "status": "PROCESSED",
+                        "event_type": event_type,
+                        "attempt_id": effective_attempt_id,
+                        "payment_status": attempt.status.value,
+                        "order_id": order.order_id if order else None,
+                        "order_status": order.status.value if order else None,
+                        "refund_id": str(existing_refund_id),
+                        "is_replay": True,
+                    }
+
             if attempt.status is PaymentStatus.REFUNDED:
-                existing_refund_id = payload.get("refund_id") or data_dict.get("refund_id")
                 return {
                     "status": "PROCESSED",
                     "event_type": event_type,
@@ -454,6 +600,7 @@ class PaymentReconciler:
                     "order_id": order.order_id if order else None,
                     "order_status": order.status.value if order else None,
                     "refund_id": str(existing_refund_id) if existing_refund_id else None,
+                    "is_replay": True,
                 }
 
             # Validate the webhook-declared refund amount when present (§41):
@@ -544,7 +691,7 @@ class PaymentReconciler:
             # SAGA restock if applicable. A partial payment refund does not
             # cancel the order or restock inventory; only a full REFUNDED does.
             if orders and self._order_repo is not None and target_status is PaymentStatus.REFUNDED:
-                updated_orders = []
+                modified_order_list = []
                 for ord_item in orders:
                     if ord_item.status is OrderStatus.CONFIRMED:
                         refunded_order = Order(
@@ -561,15 +708,15 @@ class PaymentReconciler:
                             created_at=ord_item.created_at,
                         )
                         self._order_repo.save(effective_tenant, refunded_order)
-                        updated_orders.append(refunded_order)
+                        modified_order_list.append(refunded_order)
 
                         if self._inventory_repo is not None:
                             self._inventory_repo.release(
                                 effective_tenant, ord_item.variant_id, ord_item.quantity
                             )
                     else:
-                        updated_orders.append(ord_item)
-                orders = updated_orders
+                        modified_order_list.append(ord_item)
+                orders = modified_order_list
                 order = orders[0] if orders else None
             elif self._inventory_repo is not None and target_status is PaymentStatus.REFUNDED:
                 variant_id = str(payload.get("variant_id") or data_dict.get("variant_id") or "")
@@ -594,6 +741,18 @@ class PaymentReconciler:
                     agent_id=order.agent_id if order else None,
                     trace_id=effective_trace_id,
                 )
+
+        elif event_type == "payment.disputed":
+            return {
+                "status": "PROCESSED",
+                "tenant_id": effective_tenant,
+                "event_type": event_type,
+                "attempt_id": effective_attempt_id,
+                "payment_status": attempt.status.value,
+                "order_id": order.order_id if order else None,
+                "order_status": order.status.value if order else None,
+                "refund_id": None,
+            }
 
         else:
             raise InvalidPaymentError(f"Unsupported webhook event type '{event_type}'")

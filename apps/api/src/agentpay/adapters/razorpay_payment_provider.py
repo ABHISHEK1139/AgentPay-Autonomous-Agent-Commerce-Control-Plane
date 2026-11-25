@@ -45,7 +45,7 @@ class InMemoryRazorpaySimulator(PaymentProvider):
     def __init__(
         self,
         key_id: str = "rzp_test_placeholder_id",
-        key_secret: str = "rzp_test_placeholder_secret",
+        key_secret: str = "rzp_test_placeholder_secret",  # noqa: S107
         webhook_secret: str | None = None,
         auto_capture: bool = True,
     ) -> None:

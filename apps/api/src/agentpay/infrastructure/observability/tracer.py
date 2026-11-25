@@ -2,11 +2,22 @@
 
 from __future__ import annotations
 
+import contextlib
 import secrets
+from collections import deque
+from collections.abc import Callable
 from contextvars import ContextVar
 from dataclasses import dataclass, field
 from datetime import UTC, datetime
-from typing import Any
+from typing import Any, Protocol, runtime_checkable
+
+
+@runtime_checkable
+class SpanSink(Protocol):
+    """Protocol for span sinks such as OTLP batch exporters (§47, Req 16.5, ADR-0014)."""
+
+    def on_span_finished(self, span: Span) -> None: ...
+    def shutdown(self, timeout_seconds: float = 5.0) -> None: ...
 
 
 @dataclass
@@ -22,6 +33,8 @@ class Span:
     status: str = "OK"
     attributes: dict[str, Any] = field(default_factory=dict)
     events: list[dict[str, Any]] = field(default_factory=list)
+    _previous_span: Span | None = None
+    _on_finish: Callable[[Span], None] | None = None
 
     def set_attribute(self, key: str, value: Any) -> None:
         """Sets a span attribute."""
@@ -47,6 +60,8 @@ class Span:
         """Finishes the span."""
         if self.end_time is None:
             self.end_time = datetime.now(UTC)
+            if self._on_finish is not None:
+                self._on_finish(self)
 
     @property
     def duration_ms(self) -> float:
@@ -61,6 +76,7 @@ class Span:
         if exc_val is not None:
             self.set_status("ERROR", str(exc_val))
         self.finish()
+        _CURRENT_SPAN.set(self._previous_span)
 
 
 _CURRENT_SPAN: ContextVar[Span | None] = ContextVar("current_span", default=None)
@@ -72,7 +88,12 @@ class Tracer:
 
     def __init__(self, name: str = "agentpay") -> None:
         self.name = name
-        self._completed_spans: list[Span] = []
+        self._completed_spans: deque[Span] = deque(maxlen=2048)
+        self._span_sink: SpanSink | None = None
+
+    def set_span_sink(self, sink: SpanSink | None) -> None:
+        """Registers a span sink for finished span export (§47, Req 16.5)."""
+        self._span_sink = sink
 
     def start_span(
         self,
@@ -86,19 +107,27 @@ class Tracer:
 
         if trace_id is None:
             trace_id = _CURRENT_TRACE_ID.get() or (
-                active_parent.trace_id if active_parent else f"trc_{secrets.token_hex(16)}"
+                active_parent.trace_id if active_parent else secrets.token_hex(16)
             )
 
         if parent_span_id is None and active_parent:
             parent_span_id = active_parent.span_id
 
-        span_id = f"spn_{secrets.token_hex(8)}"
+        span_id = secrets.token_hex(8)
+
+        def _notify_sink(s: Span) -> None:
+            if self._span_sink is not None:
+                with contextlib.suppress(Exception):
+                    self._span_sink.on_span_finished(s)
+
         span = Span(
             name=name,
             trace_id=trace_id,
             span_id=span_id,
             parent_span_id=parent_span_id,
             attributes=attributes or {},
+            _previous_span=active_parent,
+            _on_finish=_notify_sink,
         )
 
         _CURRENT_SPAN.set(span)
@@ -115,11 +144,14 @@ class Tracer:
         return _CURRENT_TRACE_ID.get()
 
     def list_spans(self) -> list[Span]:
-        """Returns all completed spans."""
-        return list(self._completed_spans)
+        """Returns all completed spans, sorted by start time."""
+        return sorted(self._completed_spans, key=lambda s: s.start_time)
 
     def clear(self) -> None:
         """Clears completed spans and context."""
         self._completed_spans.clear()
         _CURRENT_SPAN.set(None)
         _CURRENT_TRACE_ID.set(None)
+
+
+__all__ = ["Span", "SpanSink", "Tracer"]

@@ -1,0 +1,6655 @@
+{
+  "openapi": "3.2.0",
+  "info": {
+    "title": "AgentPay API",
+    "version": "1.0.0",
+    "description": "AgentPay Autonomous Agent Commerce Control Plane API (§15)"
+  },
+  "servers": [
+    {
+      "url": "/"
+    }
+  ],
+  "paths": {
+    "/ready": {
+      "get": {
+        "operationId": "readiness_probe_ready",
+        "summary": "Kubernetes readiness probe",
+        "description": "Kubernetes readiness probe",
+        "tags": [
+          "Health & Readiness"
+        ],
+        "security": [],
+        "parameters": [],
+        "responses": {
+          "200": {
+            "description": "HTTP 200 response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ReadinessSuccessResponse"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "HTTP 503 response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ReadinessFailureResponse"
+                }
+              }
+            }
+          }
+        },
+        "x-idempotency": "none",
+        "x-rate-limit-class": null,
+        "x-auth-mode": "public",
+        "x-required-scopes": []
+      }
+    },
+    "/api/v1/ready": {
+      "get": {
+        "operationId": "readiness_probe_v1",
+        "summary": "API v1 readiness probe",
+        "description": "API v1 readiness probe",
+        "tags": [
+          "Health & Readiness"
+        ],
+        "security": [],
+        "parameters": [],
+        "responses": {
+          "200": {
+            "description": "HTTP 200 response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ReadinessSuccessResponse"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "HTTP 503 response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ReadinessFailureResponse"
+                }
+              }
+            }
+          }
+        },
+        "x-idempotency": "none",
+        "x-rate-limit-class": null,
+        "x-auth-mode": "public",
+        "x-required-scopes": []
+      }
+    },
+    "/api/v1/health": {
+      "get": {
+        "operationId": "health_check",
+        "summary": "Service liveness and health probe",
+        "description": "Service liveness and health probe",
+        "tags": [
+          "Health & Readiness"
+        ],
+        "security": [],
+        "parameters": [],
+        "responses": {
+          "200": {
+            "description": "HTTP 200 response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HealthResponse"
+                }
+              }
+            }
+          }
+        },
+        "x-idempotency": "none",
+        "x-rate-limit-class": null,
+        "x-auth-mode": "public",
+        "x-required-scopes": []
+      }
+    },
+    "/api/v1/metrics": {
+      "get": {
+        "operationId": "observability_metrics",
+        "summary": "Prometheus metrics export",
+        "description": "Prometheus metrics export",
+        "tags": [
+          "Observability"
+        ],
+        "security": [
+          {
+            "bearerAuth": []
+          },
+          {
+            "dpop": []
+          }
+        ],
+        "parameters": [],
+        "responses": {
+          "200": {
+            "description": "HTTP 200 response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/MetricsResponse"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "HTTP 401 response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "HTTP 403 response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          }
+        },
+        "x-idempotency": "none",
+        "x-rate-limit-class": null,
+        "x-auth-mode": "bearer",
+        "x-required-scopes": []
+      }
+    },
+    "/api/v1/security/sbom": {
+      "get": {
+        "operationId": "security_sbom",
+        "summary": "CycloneDX 1.7 SBOM & SLSA provenance",
+        "description": "CycloneDX 1.7 SBOM & SLSA provenance",
+        "tags": [
+          "Security"
+        ],
+        "security": [
+          {
+            "bearerAuth": []
+          },
+          {
+            "dpop": []
+          }
+        ],
+        "parameters": [],
+        "responses": {
+          "200": {
+            "description": "HTTP 200 response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/SbomResponse"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "HTTP 401 response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "HTTP 403 response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          }
+        },
+        "x-idempotency": "none",
+        "x-rate-limit-class": null,
+        "x-auth-mode": "bearer",
+        "x-required-scopes": []
+      }
+    },
+    "/openapi.json": {
+      "get": {
+        "operationId": "openapi_spec",
+        "summary": "OpenAPI 3.2 specification document",
+        "description": "OpenAPI 3.2 specification document",
+        "tags": [
+          "Documentation"
+        ],
+        "security": [],
+        "parameters": [],
+        "responses": {
+          "200": {
+            "description": "HTTP 200 response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/OpenApiDocument"
+                }
+              }
+            }
+          }
+        },
+        "x-idempotency": "none",
+        "x-rate-limit-class": null,
+        "x-auth-mode": "public",
+        "x-required-scopes": []
+      }
+    },
+    "/.well-known/agent-commerce": {
+      "get": {
+        "operationId": "well_known_commerce",
+        "summary": "Agent commerce capability discovery",
+        "description": "Agent commerce capability discovery",
+        "tags": [
+          "Discovery"
+        ],
+        "security": [],
+        "parameters": [],
+        "responses": {
+          "200": {
+            "description": "HTTP 200 response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AgentCommerceDiscoveryResponse"
+                }
+              }
+            }
+          }
+        },
+        "x-idempotency": "none",
+        "x-rate-limit-class": null,
+        "x-auth-mode": "public",
+        "x-required-scopes": []
+      }
+    },
+    "/.well-known/agent-capability.json": {
+      "get": {
+        "operationId": "well_known_capability",
+        "summary": "Agent capability discovery document",
+        "description": "Agent capability discovery document",
+        "tags": [
+          "Discovery"
+        ],
+        "security": [],
+        "parameters": [],
+        "responses": {
+          "200": {
+            "description": "HTTP 200 response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AgentCapabilityDiscoveryResponse"
+                }
+              }
+            }
+          }
+        },
+        "x-idempotency": "none",
+        "x-rate-limit-class": null,
+        "x-auth-mode": "public",
+        "x-required-scopes": []
+      }
+    },
+    "/.well-known/agent-configuration": {
+      "get": {
+        "operationId": "well_known_configuration",
+        "summary": "Agent configuration discovery document",
+        "description": "Agent configuration discovery document",
+        "tags": [
+          "Discovery"
+        ],
+        "security": [],
+        "parameters": [],
+        "responses": {
+          "200": {
+            "description": "HTTP 200 response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AgentCapabilityDiscoveryResponse"
+                }
+              }
+            }
+          }
+        },
+        "x-idempotency": "none",
+        "x-rate-limit-class": null,
+        "x-auth-mode": "public",
+        "x-required-scopes": []
+      }
+    },
+    "/api/v1/webhooks/payments": {
+      "post": {
+        "operationId": "webhook_generic",
+        "summary": "Generic payment gateway webhook",
+        "description": "Generic payment gateway webhook",
+        "tags": [
+          "Webhooks"
+        ],
+        "security": [
+          {
+            "apiKey": []
+          }
+        ],
+        "parameters": [],
+        "responses": {
+          "200": {
+            "description": "HTTP 200 response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/WebhookSuccessResponse"
+                }
+              }
+            }
+          },
+          "202": {
+            "description": "HTTP 202 response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/WebhookQuarantinedResponse"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "HTTP 400 response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "HTTP 401 response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "HTTP 404 response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          },
+          "429": {
+            "$ref": "#/components/responses/429"
+          }
+        },
+        "x-idempotency": "body",
+        "x-rate-limit-class": "mutating",
+        "x-auth-mode": "signature",
+        "x-required-scopes": [],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/GenericWebhookPayload"
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/webhooks/razorpay": {
+      "post": {
+        "operationId": "webhook_razorpay",
+        "summary": "Razorpay HMAC-signed webhook",
+        "description": "Razorpay HMAC-signed webhook",
+        "tags": [
+          "Webhooks"
+        ],
+        "security": [
+          {
+            "razorpaySignature": []
+          }
+        ],
+        "parameters": [],
+        "responses": {
+          "200": {
+            "description": "HTTP 200 response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/WebhookSuccessResponse"
+                }
+              }
+            }
+          },
+          "202": {
+            "description": "HTTP 202 response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/WebhookQuarantinedResponse"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "HTTP 400 response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "HTTP 401 response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          },
+          "429": {
+            "$ref": "#/components/responses/429"
+          }
+        },
+        "x-idempotency": "body",
+        "x-rate-limit-class": "mutating",
+        "x-auth-mode": "signature",
+        "x-required-scopes": [],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/RazorpayWebhookPayload"
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/webhooks/stripe": {
+      "post": {
+        "operationId": "webhook_stripe",
+        "summary": "Stripe HMAC-signed webhook",
+        "description": "Stripe HMAC-signed webhook",
+        "tags": [
+          "Webhooks"
+        ],
+        "security": [
+          {
+            "stripeSignature": []
+          }
+        ],
+        "parameters": [],
+        "responses": {
+          "200": {
+            "description": "HTTP 200 response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/WebhookSuccessResponse"
+                }
+              }
+            }
+          },
+          "202": {
+            "description": "HTTP 202 response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/WebhookQuarantinedResponse"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "HTTP 400 response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "HTTP 401 response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          },
+          "429": {
+            "$ref": "#/components/responses/429"
+          }
+        },
+        "x-idempotency": "body",
+        "x-rate-limit-class": "mutating",
+        "x-auth-mode": "signature",
+        "x-required-scopes": [],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/StripeWebhookPayload"
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/system/config": {
+      "get": {
+        "operationId": "system_config",
+        "summary": "Safe runtime system configuration summary",
+        "description": "Safe runtime system configuration summary",
+        "tags": [
+          "System"
+        ],
+        "security": [
+          {
+            "bearerAuth": []
+          },
+          {
+            "dpop": []
+          }
+        ],
+        "parameters": [],
+        "responses": {
+          "200": {
+            "description": "HTTP 200 response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/SystemConfigResponse"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "HTTP 401 response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "HTTP 403 response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          }
+        },
+        "x-idempotency": "none",
+        "x-rate-limit-class": null,
+        "x-auth-mode": "bearer",
+        "x-required-scopes": []
+      }
+    },
+    "/api/v1/emergency/status": {
+      "get": {
+        "operationId": "emergency_status",
+        "summary": "Emergency pause kill-switch status",
+        "description": "Emergency pause kill-switch status",
+        "tags": [
+          "Emergency"
+        ],
+        "security": [
+          {
+            "bearerAuth": []
+          },
+          {
+            "dpop": []
+          }
+        ],
+        "parameters": [],
+        "responses": {
+          "200": {
+            "description": "HTTP 200 response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/EmergencyStatusResponse"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "HTTP 401 response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "HTTP 403 response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          }
+        },
+        "x-idempotency": "none",
+        "x-rate-limit-class": null,
+        "x-auth-mode": "bearer",
+        "x-required-scopes": []
+      }
+    },
+    "/api/v1/emergency/pause": {
+      "post": {
+        "operationId": "emergency_pause",
+        "summary": "Activate emergency pause kill switch",
+        "description": "Activate emergency pause kill switch",
+        "tags": [
+          "Emergency"
+        ],
+        "security": [
+          {
+            "bearerAuth": []
+          },
+          {
+            "dpop": []
+          }
+        ],
+        "parameters": [],
+        "responses": {
+          "200": {
+            "description": "HTTP 200 response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/EmergencyStatusResponse"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "HTTP 401 response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "HTTP 403 response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "HTTP 422 response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          },
+          "429": {
+            "$ref": "#/components/responses/429"
+          }
+        },
+        "x-idempotency": "none",
+        "x-rate-limit-class": "mutating",
+        "x-auth-mode": "bearer",
+        "x-required-scopes": [],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/EmergencyPauseRequest"
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/emergency/resume": {
+      "post": {
+        "operationId": "emergency_resume",
+        "summary": "Deactivate emergency pause kill switch",
+        "description": "Deactivate emergency pause kill switch",
+        "tags": [
+          "Emergency"
+        ],
+        "security": [
+          {
+            "bearerAuth": []
+          },
+          {
+            "dpop": []
+          }
+        ],
+        "parameters": [],
+        "responses": {
+          "200": {
+            "description": "HTTP 200 response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/EmergencyStatusResponse"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "HTTP 401 response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "HTTP 403 response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "HTTP 422 response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          },
+          "429": {
+            "$ref": "#/components/responses/429"
+          }
+        },
+        "x-idempotency": "none",
+        "x-rate-limit-class": "mutating",
+        "x-auth-mode": "bearer",
+        "x-required-scopes": [],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/EmergencyResumeRequest"
+              }
+            }
+          }
+        }
+      }
+    },
+    "/agent/catalog": {
+      "get": {
+        "operationId": "catalog_search",
+        "summary": "Search product catalog",
+        "description": "Search product catalog",
+        "tags": [
+          "Catalog"
+        ],
+        "security": [
+          {
+            "bearerAuth": [
+              "commerce:read"
+            ]
+          },
+          {
+            "dpop": [
+              "commerce:read"
+            ]
+          }
+        ],
+        "parameters": [
+          {
+            "name": "q",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "string"
+            },
+            "description": "Catalog search query string"
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "HTTP 200 response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/CatalogSearchResponse"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "HTTP 401 response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "HTTP 403 response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          },
+          "429": {
+            "$ref": "#/components/responses/429"
+          }
+        },
+        "x-idempotency": "none",
+        "x-rate-limit-class": "read",
+        "x-auth-mode": "bearer",
+        "x-required-scopes": [
+          "commerce:read"
+        ]
+      }
+    },
+    "/agent/products/{product_id}": {
+      "get": {
+        "operationId": "product_detail",
+        "summary": "Get product details",
+        "description": "Get product details",
+        "tags": [
+          "Catalog"
+        ],
+        "security": [
+          {
+            "bearerAuth": [
+              "commerce:read"
+            ]
+          },
+          {
+            "dpop": [
+              "commerce:read"
+            ]
+          }
+        ],
+        "parameters": [
+          {
+            "name": "product_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            },
+            "description": "URL path parameter 'product_id'"
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "HTTP 200 response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProductDetailResponse"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "HTTP 401 response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "HTTP 403 response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "HTTP 404 response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          },
+          "429": {
+            "$ref": "#/components/responses/429"
+          }
+        },
+        "x-idempotency": "none",
+        "x-rate-limit-class": "read",
+        "x-auth-mode": "bearer",
+        "x-required-scopes": [
+          "commerce:read"
+        ]
+      }
+    },
+    "/agent/products/{product_id}/inventory": {
+      "get": {
+        "operationId": "product_inventory",
+        "summary": "Get product inventory levels",
+        "description": "Get product inventory levels",
+        "tags": [
+          "Catalog"
+        ],
+        "security": [
+          {
+            "bearerAuth": [
+              "commerce:read"
+            ]
+          },
+          {
+            "dpop": [
+              "commerce:read"
+            ]
+          }
+        ],
+        "parameters": [
+          {
+            "name": "product_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            },
+            "description": "URL path parameter 'product_id'"
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "HTTP 200 response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProductInventoryResponse"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "HTTP 401 response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "HTTP 403 response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "HTTP 404 response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          },
+          "429": {
+            "$ref": "#/components/responses/429"
+          }
+        },
+        "x-idempotency": "none",
+        "x-rate-limit-class": "read",
+        "x-auth-mode": "bearer",
+        "x-required-scopes": [
+          "commerce:read"
+        ]
+      }
+    },
+    "/agent/products/{product_id}/evidence": {
+      "get": {
+        "operationId": "product_evidence",
+        "summary": "Get product evidence provenance",
+        "description": "Get product evidence provenance",
+        "tags": [
+          "Catalog"
+        ],
+        "security": [
+          {
+            "bearerAuth": [
+              "commerce:read"
+            ]
+          },
+          {
+            "dpop": [
+              "commerce:read"
+            ]
+          }
+        ],
+        "parameters": [
+          {
+            "name": "product_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            },
+            "description": "URL path parameter 'product_id'"
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "HTTP 200 response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProductEvidenceResponse"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "HTTP 401 response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "HTTP 403 response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "HTTP 404 response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          },
+          "429": {
+            "$ref": "#/components/responses/429"
+          }
+        },
+        "x-idempotency": "none",
+        "x-rate-limit-class": "read",
+        "x-auth-mode": "bearer",
+        "x-required-scopes": [
+          "commerce:read"
+        ]
+      }
+    },
+    "/agent/carts": {
+      "post": {
+        "operationId": "cart_create",
+        "summary": "Create shopping cart",
+        "description": "Create shopping cart",
+        "tags": [
+          "Cart"
+        ],
+        "security": [
+          {
+            "bearerAuth": [
+              "commerce:write"
+            ]
+          },
+          {
+            "dpop": [
+              "commerce:write"
+            ]
+          }
+        ],
+        "parameters": [],
+        "responses": {
+          "201": {
+            "description": "HTTP 201 response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/CartResponse"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "HTTP 400 response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "HTTP 401 response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "HTTP 403 response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "HTTP 404 response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "HTTP 422 response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          },
+          "429": {
+            "$ref": "#/components/responses/429"
+          }
+        },
+        "x-idempotency": "none",
+        "x-rate-limit-class": "mutating",
+        "x-auth-mode": "bearer",
+        "x-required-scopes": [
+          "commerce:write"
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/CartCreateRequest"
+              }
+            }
+          }
+        }
+      }
+    },
+    "/agent/carts/{cart_id}": {
+      "get": {
+        "operationId": "cart_get",
+        "summary": "Get cart by ID",
+        "description": "Get cart by ID",
+        "tags": [
+          "Cart"
+        ],
+        "security": [
+          {
+            "bearerAuth": [
+              "commerce:read"
+            ]
+          },
+          {
+            "dpop": [
+              "commerce:read"
+            ]
+          }
+        ],
+        "parameters": [
+          {
+            "name": "cart_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            },
+            "description": "URL path parameter 'cart_id'"
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "HTTP 200 response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/CartResponse"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "HTTP 401 response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "HTTP 403 response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "HTTP 404 response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          },
+          "429": {
+            "$ref": "#/components/responses/429"
+          }
+        },
+        "x-idempotency": "none",
+        "x-rate-limit-class": "read",
+        "x-auth-mode": "bearer",
+        "x-required-scopes": [
+          "commerce:read"
+        ]
+      }
+    },
+    "/agent/carts/{cart_id}/items": {
+      "post": {
+        "operationId": "cart_add_item",
+        "summary": "Add item to shopping cart",
+        "description": "Add item to shopping cart",
+        "tags": [
+          "Cart"
+        ],
+        "security": [
+          {
+            "bearerAuth": [
+              "commerce:write"
+            ]
+          },
+          {
+            "dpop": [
+              "commerce:write"
+            ]
+          }
+        ],
+        "parameters": [
+          {
+            "name": "cart_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            },
+            "description": "URL path parameter 'cart_id'"
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "HTTP 200 response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/CartResponse"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "HTTP 400 response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "HTTP 401 response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "HTTP 403 response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "HTTP 404 response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "HTTP 409 response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "HTTP 422 response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          },
+          "429": {
+            "$ref": "#/components/responses/429"
+          }
+        },
+        "x-idempotency": "none",
+        "x-rate-limit-class": "mutating",
+        "x-auth-mode": "bearer",
+        "x-required-scopes": [
+          "commerce:write"
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/CartAddItemRequest"
+              }
+            }
+          }
+        }
+      }
+    },
+    "/agent/carts/{cart_id}/items/remove": {
+      "post": {
+        "operationId": "cart_remove_item",
+        "summary": "Remove item from shopping cart",
+        "description": "Remove item from shopping cart",
+        "tags": [
+          "Cart"
+        ],
+        "security": [
+          {
+            "bearerAuth": [
+              "commerce:write"
+            ]
+          },
+          {
+            "dpop": [
+              "commerce:write"
+            ]
+          }
+        ],
+        "parameters": [
+          {
+            "name": "cart_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            },
+            "description": "URL path parameter 'cart_id'"
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "HTTP 200 response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/CartResponse"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "HTTP 400 response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "HTTP 401 response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "HTTP 403 response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "HTTP 404 response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "HTTP 422 response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          },
+          "429": {
+            "$ref": "#/components/responses/429"
+          }
+        },
+        "x-idempotency": "none",
+        "x-rate-limit-class": "mutating",
+        "x-auth-mode": "bearer",
+        "x-required-scopes": [
+          "commerce:write"
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/CartRemoveItemRequest"
+              }
+            }
+          }
+        }
+      }
+    },
+    "/agent/checkout": {
+      "post": {
+        "operationId": "cart_checkout",
+        "summary": "Checkout shopping cart",
+        "description": "Checkout shopping cart",
+        "tags": [
+          "Checkout"
+        ],
+        "security": [
+          {
+            "bearerAuth": [
+              "commerce:write"
+            ]
+          },
+          {
+            "dpop": [
+              "commerce:write"
+            ]
+          }
+        ],
+        "parameters": [
+          {
+            "name": "Idempotency-Key",
+            "in": "header",
+            "required": false,
+            "schema": {
+              "type": "string"
+            },
+            "description": "Unique client idempotency token (§42)"
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "HTTP 200 response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/CartCheckoutResponse"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "HTTP 400 response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "HTTP 401 response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "HTTP 403 response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "HTTP 404 response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "HTTP 409 response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "HTTP 422 response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          },
+          "429": {
+            "$ref": "#/components/responses/429"
+          },
+          "503": {
+            "description": "HTTP 503 response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          }
+        },
+        "x-idempotency": "header",
+        "x-rate-limit-class": "financial",
+        "x-auth-mode": "bearer",
+        "x-required-scopes": [
+          "commerce:write"
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/CartCheckoutRequest"
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/agent/checkout": {
+      "post": {
+        "operationId": "cart_checkout_v1",
+        "summary": "Checkout shopping cart (API v1)",
+        "description": "Checkout shopping cart (API v1)",
+        "tags": [
+          "Checkout"
+        ],
+        "security": [
+          {
+            "bearerAuth": [
+              "commerce:write"
+            ]
+          },
+          {
+            "dpop": [
+              "commerce:write"
+            ]
+          }
+        ],
+        "parameters": [
+          {
+            "name": "Idempotency-Key",
+            "in": "header",
+            "required": false,
+            "schema": {
+              "type": "string"
+            },
+            "description": "Unique client idempotency token (§42)"
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "HTTP 200 response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/CartCheckoutResponse"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "HTTP 400 response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "HTTP 401 response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "HTTP 403 response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "HTTP 404 response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "HTTP 409 response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "HTTP 422 response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          },
+          "429": {
+            "$ref": "#/components/responses/429"
+          },
+          "503": {
+            "description": "HTTP 503 response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          }
+        },
+        "x-idempotency": "header",
+        "x-rate-limit-class": "financial",
+        "x-auth-mode": "bearer",
+        "x-required-scopes": [
+          "commerce:write"
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/CartCheckoutRequest"
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/actions": {
+      "post": {
+        "operationId": "action_submit_v1",
+        "summary": "Submit autonomous ActionRequest purchase (API v1)",
+        "description": "Submit autonomous ActionRequest purchase (API v1)",
+        "tags": [
+          "Actions"
+        ],
+        "security": [
+          {
+            "bearerAuth": [
+              "commerce:write"
+            ]
+          },
+          {
+            "dpop": [
+              "commerce:write"
+            ]
+          }
+        ],
+        "parameters": [
+          {
+            "name": "Idempotency-Key",
+            "in": "header",
+            "required": false,
+            "schema": {
+              "type": "string"
+            },
+            "description": "Unique client idempotency token (§42)"
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "HTTP 200 response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ActionSubmissionResponse"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "HTTP 400 response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "HTTP 401 response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "HTTP 403 response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "HTTP 404 response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "HTTP 409 response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "HTTP 422 response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          },
+          "429": {
+            "$ref": "#/components/responses/429"
+          },
+          "503": {
+            "description": "HTTP 503 response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          }
+        },
+        "x-idempotency": "header",
+        "x-rate-limit-class": "financial",
+        "x-auth-mode": "bearer",
+        "x-required-scopes": [
+          "commerce:write"
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/ActionSubmissionRequest"
+              }
+            }
+          }
+        }
+      }
+    },
+    "/agent/actions": {
+      "post": {
+        "operationId": "action_submit_agent",
+        "summary": "Submit autonomous ActionRequest purchase (Agent)",
+        "description": "Submit autonomous ActionRequest purchase (Agent)",
+        "tags": [
+          "Actions"
+        ],
+        "security": [
+          {
+            "bearerAuth": [
+              "commerce:write"
+            ]
+          },
+          {
+            "dpop": [
+              "commerce:write"
+            ]
+          }
+        ],
+        "parameters": [
+          {
+            "name": "Idempotency-Key",
+            "in": "header",
+            "required": false,
+            "schema": {
+              "type": "string"
+            },
+            "description": "Unique client idempotency token (§42)"
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "HTTP 200 response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ActionSubmissionResponse"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "HTTP 400 response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "HTTP 401 response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "HTTP 403 response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "HTTP 404 response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "HTTP 409 response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "HTTP 422 response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          },
+          "429": {
+            "$ref": "#/components/responses/429"
+          },
+          "503": {
+            "description": "HTTP 503 response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          }
+        },
+        "x-idempotency": "header",
+        "x-rate-limit-class": "financial",
+        "x-auth-mode": "bearer",
+        "x-required-scopes": [
+          "commerce:write"
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/ActionSubmissionRequest"
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/tools/{tool_name}/invoke": {
+      "post": {
+        "operationId": "tool_invoke_v1",
+        "summary": "Invoke permissioned platform tool (API v1)",
+        "description": "Invoke permissioned platform tool (API v1)",
+        "tags": [
+          "Tools"
+        ],
+        "security": [
+          {
+            "bearerAuth": [
+              "commerce:write"
+            ]
+          },
+          {
+            "dpop": [
+              "commerce:write"
+            ]
+          }
+        ],
+        "parameters": [
+          {
+            "name": "tool_name",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            },
+            "description": "URL path parameter 'tool_name'"
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "HTTP 200 response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ToolExecutionResponse"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "HTTP 400 response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "HTTP 401 response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "HTTP 403 response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "HTTP 422 response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          },
+          "429": {
+            "$ref": "#/components/responses/429"
+          },
+          "501": {
+            "description": "HTTP 501 response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          }
+        },
+        "x-idempotency": "none",
+        "x-rate-limit-class": "mutating",
+        "x-auth-mode": "bearer",
+        "x-required-scopes": [
+          "commerce:write"
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/ToolExecutionRequest"
+              }
+            }
+          }
+        }
+      }
+    },
+    "/agent/tools/{tool_name}/execute": {
+      "post": {
+        "operationId": "tool_execute_agent",
+        "summary": "Execute permissioned platform tool (Agent)",
+        "description": "Execute permissioned platform tool (Agent)",
+        "tags": [
+          "Tools"
+        ],
+        "security": [
+          {
+            "bearerAuth": [
+              "commerce:write"
+            ]
+          },
+          {
+            "dpop": [
+              "commerce:write"
+            ]
+          }
+        ],
+        "parameters": [
+          {
+            "name": "tool_name",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            },
+            "description": "URL path parameter 'tool_name'"
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "HTTP 200 response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ToolExecutionResponse"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "HTTP 400 response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "HTTP 401 response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "HTTP 403 response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "HTTP 422 response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          },
+          "429": {
+            "$ref": "#/components/responses/429"
+          },
+          "501": {
+            "description": "HTTP 501 response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          }
+        },
+        "x-idempotency": "none",
+        "x-rate-limit-class": "mutating",
+        "x-auth-mode": "bearer",
+        "x-required-scopes": [
+          "commerce:write"
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/ToolExecutionRequest"
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/approvals": {
+      "get": {
+        "operationId": "approvals_list",
+        "summary": "List pending human approvals",
+        "description": "List pending human approvals",
+        "tags": [
+          "Approvals"
+        ],
+        "security": [
+          {
+            "bearerAuth": [
+              "commerce:read"
+            ]
+          },
+          {
+            "dpop": [
+              "commerce:read"
+            ]
+          }
+        ],
+        "parameters": [],
+        "responses": {
+          "200": {
+            "description": "HTTP 200 response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApprovalsListResponse"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "HTTP 401 response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "HTTP 403 response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          },
+          "429": {
+            "$ref": "#/components/responses/429"
+          }
+        },
+        "x-idempotency": "none",
+        "x-rate-limit-class": "read",
+        "x-auth-mode": "bearer",
+        "x-required-scopes": [
+          "commerce:read"
+        ]
+      }
+    },
+    "/api/v1/approvals/{approval_id}": {
+      "get": {
+        "operationId": "approval_get",
+        "summary": "Get approval details",
+        "description": "Get approval details",
+        "tags": [
+          "Approvals"
+        ],
+        "security": [
+          {
+            "bearerAuth": [
+              "commerce:read"
+            ]
+          },
+          {
+            "dpop": [
+              "commerce:read"
+            ]
+          }
+        ],
+        "parameters": [
+          {
+            "name": "approval_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            },
+            "description": "URL path parameter 'approval_id'"
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "HTTP 200 response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApprovalDetailResponse"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "HTTP 401 response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "HTTP 403 response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "HTTP 404 response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          },
+          "429": {
+            "$ref": "#/components/responses/429"
+          }
+        },
+        "x-idempotency": "none",
+        "x-rate-limit-class": "read",
+        "x-auth-mode": "bearer",
+        "x-required-scopes": [
+          "commerce:read"
+        ]
+      }
+    },
+    "/api/v1/approvals/{approval_id}/approve": {
+      "post": {
+        "operationId": "approval_approve",
+        "summary": "Approve pending human approval request",
+        "description": "Approve pending human approval request",
+        "tags": [
+          "Approvals"
+        ],
+        "security": [
+          {
+            "bearerAuth": [
+              "commerce:write"
+            ]
+          },
+          {
+            "dpop": [
+              "commerce:write"
+            ]
+          }
+        ],
+        "parameters": [
+          {
+            "name": "approval_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            },
+            "description": "URL path parameter 'approval_id'"
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "HTTP 200 response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApprovalDecisionResponse"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "HTTP 400 response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "HTTP 401 response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "HTTP 403 response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "HTTP 404 response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "HTTP 409 response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "HTTP 422 response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          },
+          "429": {
+            "$ref": "#/components/responses/429"
+          }
+        },
+        "x-idempotency": "none",
+        "x-rate-limit-class": "mutating",
+        "x-auth-mode": "bearer",
+        "x-required-scopes": [
+          "commerce:write"
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/ApprovalDecisionRequest"
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/approvals/{approval_id}/grant": {
+      "post": {
+        "operationId": "approval_grant",
+        "summary": "Grant pending human approval request (alias)",
+        "description": "Grant pending human approval request (alias)",
+        "tags": [
+          "Approvals"
+        ],
+        "security": [
+          {
+            "bearerAuth": [
+              "commerce:write"
+            ]
+          },
+          {
+            "dpop": [
+              "commerce:write"
+            ]
+          }
+        ],
+        "parameters": [
+          {
+            "name": "approval_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            },
+            "description": "URL path parameter 'approval_id'"
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "HTTP 200 response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApprovalDecisionResponse"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "HTTP 400 response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "HTTP 401 response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "HTTP 403 response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "HTTP 404 response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "HTTP 409 response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "HTTP 422 response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          },
+          "429": {
+            "$ref": "#/components/responses/429"
+          }
+        },
+        "x-idempotency": "none",
+        "x-rate-limit-class": "mutating",
+        "x-auth-mode": "bearer",
+        "x-required-scopes": [
+          "commerce:write"
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/ApprovalDecisionRequest"
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/approvals/{approval_id}/reject": {
+      "post": {
+        "operationId": "approval_reject",
+        "summary": "Reject pending human approval request",
+        "description": "Reject pending human approval request",
+        "tags": [
+          "Approvals"
+        ],
+        "security": [
+          {
+            "bearerAuth": [
+              "commerce:write"
+            ]
+          },
+          {
+            "dpop": [
+              "commerce:write"
+            ]
+          }
+        ],
+        "parameters": [
+          {
+            "name": "approval_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            },
+            "description": "URL path parameter 'approval_id'"
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "HTTP 200 response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApprovalDecisionResponse"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "HTTP 400 response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "HTTP 401 response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "HTTP 403 response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "HTTP 404 response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "HTTP 409 response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "HTTP 422 response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          },
+          "429": {
+            "$ref": "#/components/responses/429"
+          }
+        },
+        "x-idempotency": "none",
+        "x-rate-limit-class": "mutating",
+        "x-auth-mode": "bearer",
+        "x-required-scopes": [
+          "commerce:write"
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/ApprovalDecisionRequest"
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/approvals/{approval_id}/execute": {
+      "post": {
+        "operationId": "approval_execute",
+        "summary": "Execute approved action",
+        "description": "Execute approved action",
+        "tags": [
+          "Approvals"
+        ],
+        "security": [
+          {
+            "bearerAuth": [
+              "commerce:write"
+            ]
+          },
+          {
+            "dpop": [
+              "commerce:write"
+            ]
+          }
+        ],
+        "parameters": [
+          {
+            "name": "approval_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            },
+            "description": "URL path parameter 'approval_id'"
+          },
+          {
+            "name": "Idempotency-Key",
+            "in": "header",
+            "required": false,
+            "schema": {
+              "type": "string"
+            },
+            "description": "Unique client idempotency token (§42)"
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "HTTP 200 response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApprovalExecuteResponse"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "HTTP 400 response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "HTTP 401 response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "HTTP 403 response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "HTTP 404 response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "HTTP 409 response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "HTTP 422 response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          },
+          "429": {
+            "$ref": "#/components/responses/429"
+          },
+          "503": {
+            "description": "HTTP 503 response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          }
+        },
+        "x-idempotency": "header",
+        "x-rate-limit-class": "financial",
+        "x-auth-mode": "bearer",
+        "x-required-scopes": [
+          "commerce:write"
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/ApprovalExecuteRequest"
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/protocols/acp/checkout": {
+      "post": {
+        "operationId": "protocol_acp_checkout",
+        "summary": "Agent Communication Protocol (ACP) Checkout",
+        "description": "Agent Communication Protocol (ACP) Checkout",
+        "tags": [
+          "Protocols"
+        ],
+        "security": [
+          {
+            "bearerAuth": [
+              "commerce:write"
+            ]
+          },
+          {
+            "dpop": [
+              "commerce:write"
+            ]
+          }
+        ],
+        "parameters": [],
+        "responses": {
+          "200": {
+            "description": "HTTP 200 response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AcpCheckoutResponse"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "HTTP 400 response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "HTTP 401 response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "HTTP 403 response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "HTTP 409 response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "HTTP 422 response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          },
+          "429": {
+            "$ref": "#/components/responses/429"
+          },
+          "503": {
+            "description": "HTTP 503 response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          }
+        },
+        "x-idempotency": "body",
+        "x-rate-limit-class": "financial",
+        "x-auth-mode": "bearer",
+        "x-required-scopes": [
+          "commerce:write"
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/AcpCheckoutRequest"
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/protocols/acp/actions": {
+      "post": {
+        "operationId": "protocol_acp_actions",
+        "summary": "Agent Communication Protocol (ACP) Action Submission",
+        "description": "Agent Communication Protocol (ACP) Action Submission",
+        "tags": [
+          "Protocols"
+        ],
+        "security": [
+          {
+            "bearerAuth": [
+              "commerce:write"
+            ]
+          },
+          {
+            "dpop": [
+              "commerce:write"
+            ]
+          }
+        ],
+        "parameters": [],
+        "responses": {
+          "200": {
+            "description": "HTTP 200 response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AcpCheckoutResponse"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "HTTP 400 response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "HTTP 401 response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "HTTP 403 response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "HTTP 409 response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "HTTP 422 response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          },
+          "429": {
+            "$ref": "#/components/responses/429"
+          },
+          "503": {
+            "description": "HTTP 503 response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          }
+        },
+        "x-idempotency": "body",
+        "x-rate-limit-class": "financial",
+        "x-auth-mode": "bearer",
+        "x-required-scopes": [
+          "commerce:write"
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/AcpCheckoutRequest"
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/acp/checkout_sessions": {
+      "post": {
+        "operationId": "acp_checkout_session_create",
+        "summary": "Create an ACP Checkout Session",
+        "description": "Create an ACP Checkout Session",
+        "tags": [
+          "Protocols"
+        ],
+        "security": [
+          {
+            "bearerAuth": [
+              "commerce:write"
+            ]
+          },
+          {
+            "dpop": [
+              "commerce:write"
+            ]
+          }
+        ],
+        "parameters": [
+          {
+            "name": "Idempotency-Key",
+            "in": "header",
+            "required": false,
+            "schema": {
+              "type": "string"
+            },
+            "description": "Unique client idempotency token (§42)"
+          }
+        ],
+        "responses": {
+          "201": {
+            "description": "HTTP 201 response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AcpCheckoutSessionResponse"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "HTTP 400 response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "HTTP 401 response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "HTTP 403 response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "HTTP 409 response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "HTTP 422 response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          },
+          "429": {
+            "$ref": "#/components/responses/429"
+          },
+          "503": {
+            "description": "HTTP 503 response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          }
+        },
+        "x-idempotency": "header",
+        "x-rate-limit-class": "financial",
+        "x-auth-mode": "bearer",
+        "x-required-scopes": [
+          "commerce:write"
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/AcpCheckoutSessionCreateRequest"
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/acp/checkout_sessions/{session_id}": {
+      "get": {
+        "operationId": "acp_checkout_session_get",
+        "summary": "Retrieve an ACP Checkout Session",
+        "description": "Retrieve an ACP Checkout Session",
+        "tags": [
+          "Protocols"
+        ],
+        "security": [
+          {
+            "bearerAuth": [
+              "commerce:read"
+            ]
+          },
+          {
+            "dpop": [
+              "commerce:read"
+            ]
+          }
+        ],
+        "parameters": [
+          {
+            "name": "session_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            },
+            "description": "URL path parameter 'session_id'"
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "HTTP 200 response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AcpCheckoutSessionResponse"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "HTTP 400 response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "HTTP 401 response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "HTTP 403 response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "HTTP 404 response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          },
+          "429": {
+            "$ref": "#/components/responses/429"
+          }
+        },
+        "x-idempotency": "none",
+        "x-rate-limit-class": "read",
+        "x-auth-mode": "bearer",
+        "x-required-scopes": [
+          "commerce:read"
+        ]
+      },
+      "post": {
+        "operationId": "acp_checkout_session_update",
+        "summary": "Update an ACP Checkout Session",
+        "description": "Update an ACP Checkout Session",
+        "tags": [
+          "Protocols"
+        ],
+        "security": [
+          {
+            "bearerAuth": [
+              "commerce:write"
+            ]
+          },
+          {
+            "dpop": [
+              "commerce:write"
+            ]
+          }
+        ],
+        "parameters": [
+          {
+            "name": "session_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            },
+            "description": "URL path parameter 'session_id'"
+          },
+          {
+            "name": "Idempotency-Key",
+            "in": "header",
+            "required": false,
+            "schema": {
+              "type": "string"
+            },
+            "description": "Unique client idempotency token (§42)"
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "HTTP 200 response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AcpCheckoutSessionResponse"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "HTTP 400 response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "HTTP 401 response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "HTTP 403 response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "HTTP 404 response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "HTTP 409 response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "HTTP 422 response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          },
+          "429": {
+            "$ref": "#/components/responses/429"
+          },
+          "503": {
+            "description": "HTTP 503 response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          }
+        },
+        "x-idempotency": "header",
+        "x-rate-limit-class": "financial",
+        "x-auth-mode": "bearer",
+        "x-required-scopes": [
+          "commerce:write"
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/AcpCheckoutSessionUpdateRequest"
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/acp/checkout_sessions/{session_id}/complete": {
+      "post": {
+        "operationId": "acp_checkout_session_complete",
+        "summary": "Complete an ACP Checkout Session",
+        "description": "Complete an ACP Checkout Session",
+        "tags": [
+          "Protocols"
+        ],
+        "security": [
+          {
+            "bearerAuth": [
+              "commerce:write"
+            ]
+          },
+          {
+            "dpop": [
+              "commerce:write"
+            ]
+          }
+        ],
+        "parameters": [
+          {
+            "name": "session_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            },
+            "description": "URL path parameter 'session_id'"
+          },
+          {
+            "name": "Idempotency-Key",
+            "in": "header",
+            "required": false,
+            "schema": {
+              "type": "string"
+            },
+            "description": "Unique client idempotency token (§42)"
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "HTTP 200 response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AcpCheckoutSessionCompleteResponse"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "HTTP 400 response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "HTTP 401 response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "HTTP 403 response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "HTTP 404 response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "HTTP 409 response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "HTTP 422 response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          },
+          "429": {
+            "$ref": "#/components/responses/429"
+          },
+          "503": {
+            "description": "HTTP 503 response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          }
+        },
+        "x-idempotency": "header",
+        "x-rate-limit-class": "financial",
+        "x-auth-mode": "bearer",
+        "x-required-scopes": [
+          "commerce:write"
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/AcpCheckoutSessionCompleteRequest"
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/acp/checkout_sessions/{session_id}/cancel": {
+      "post": {
+        "operationId": "acp_checkout_session_cancel",
+        "summary": "Cancel an ACP Checkout Session",
+        "description": "Cancel an ACP Checkout Session",
+        "tags": [
+          "Protocols"
+        ],
+        "security": [
+          {
+            "bearerAuth": [
+              "commerce:write"
+            ]
+          },
+          {
+            "dpop": [
+              "commerce:write"
+            ]
+          }
+        ],
+        "parameters": [
+          {
+            "name": "session_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            },
+            "description": "URL path parameter 'session_id'"
+          },
+          {
+            "name": "Idempotency-Key",
+            "in": "header",
+            "required": false,
+            "schema": {
+              "type": "string"
+            },
+            "description": "Unique client idempotency token (§42)"
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "HTTP 200 response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AcpCheckoutSessionResponse"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "HTTP 400 response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "HTTP 401 response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "HTTP 403 response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "HTTP 404 response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "HTTP 409 response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          },
+          "429": {
+            "$ref": "#/components/responses/429"
+          },
+          "503": {
+            "description": "HTTP 503 response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          }
+        },
+        "x-idempotency": "header",
+        "x-rate-limit-class": "financial",
+        "x-auth-mode": "bearer",
+        "x-required-scopes": [
+          "commerce:write"
+        ]
+      }
+    },
+    "/api/v1/acp/checkout_sessions/{session_id}/expire": {
+      "post": {
+        "operationId": "acp_checkout_session_expire",
+        "summary": "Expire an ACP Checkout Session",
+        "description": "Expire an ACP Checkout Session",
+        "tags": [
+          "Protocols"
+        ],
+        "security": [
+          {
+            "bearerAuth": [
+              "commerce:write"
+            ]
+          },
+          {
+            "dpop": [
+              "commerce:write"
+            ]
+          }
+        ],
+        "parameters": [
+          {
+            "name": "session_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            },
+            "description": "URL path parameter 'session_id'"
+          },
+          {
+            "name": "Idempotency-Key",
+            "in": "header",
+            "required": false,
+            "schema": {
+              "type": "string"
+            },
+            "description": "Unique client idempotency token (§42)"
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "HTTP 200 response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AcpCheckoutSessionResponse"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "HTTP 400 response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "HTTP 401 response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "HTTP 403 response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "HTTP 404 response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "HTTP 409 response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          },
+          "429": {
+            "$ref": "#/components/responses/429"
+          },
+          "503": {
+            "description": "HTTP 503 response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          }
+        },
+        "x-idempotency": "header",
+        "x-rate-limit-class": "financial",
+        "x-auth-mode": "bearer",
+        "x-required-scopes": [
+          "commerce:write"
+        ]
+      }
+    },
+    "/api/v1/protocols/acp/checkout_sessions": {
+      "post": {
+        "operationId": "proto_acp_checkout_session_create",
+        "summary": "Create an ACP Checkout Session (Alias)",
+        "description": "Create an ACP Checkout Session (Alias)",
+        "tags": [
+          "Protocols"
+        ],
+        "security": [
+          {
+            "bearerAuth": [
+              "commerce:write"
+            ]
+          },
+          {
+            "dpop": [
+              "commerce:write"
+            ]
+          }
+        ],
+        "parameters": [
+          {
+            "name": "Idempotency-Key",
+            "in": "header",
+            "required": false,
+            "schema": {
+              "type": "string"
+            },
+            "description": "Unique client idempotency token (§42)"
+          }
+        ],
+        "responses": {
+          "201": {
+            "description": "HTTP 201 response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AcpCheckoutSessionResponse"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "HTTP 400 response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "HTTP 401 response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "HTTP 403 response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "HTTP 409 response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "HTTP 422 response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          },
+          "429": {
+            "$ref": "#/components/responses/429"
+          },
+          "503": {
+            "description": "HTTP 503 response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          }
+        },
+        "x-idempotency": "header",
+        "x-rate-limit-class": "financial",
+        "x-auth-mode": "bearer",
+        "x-required-scopes": [
+          "commerce:write"
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/AcpCheckoutSessionCreateRequest"
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/protocols/acp/checkout_sessions/{session_id}": {
+      "get": {
+        "operationId": "proto_acp_checkout_session_get",
+        "summary": "Retrieve an ACP Checkout Session (Alias)",
+        "description": "Retrieve an ACP Checkout Session (Alias)",
+        "tags": [
+          "Protocols"
+        ],
+        "security": [
+          {
+            "bearerAuth": [
+              "commerce:read"
+            ]
+          },
+          {
+            "dpop": [
+              "commerce:read"
+            ]
+          }
+        ],
+        "parameters": [
+          {
+            "name": "session_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            },
+            "description": "URL path parameter 'session_id'"
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "HTTP 200 response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AcpCheckoutSessionResponse"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "HTTP 400 response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "HTTP 401 response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "HTTP 403 response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "HTTP 404 response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          },
+          "429": {
+            "$ref": "#/components/responses/429"
+          }
+        },
+        "x-idempotency": "none",
+        "x-rate-limit-class": "read",
+        "x-auth-mode": "bearer",
+        "x-required-scopes": [
+          "commerce:read"
+        ]
+      },
+      "post": {
+        "operationId": "proto_acp_checkout_session_update",
+        "summary": "Update an ACP Checkout Session (Alias)",
+        "description": "Update an ACP Checkout Session (Alias)",
+        "tags": [
+          "Protocols"
+        ],
+        "security": [
+          {
+            "bearerAuth": [
+              "commerce:write"
+            ]
+          },
+          {
+            "dpop": [
+              "commerce:write"
+            ]
+          }
+        ],
+        "parameters": [
+          {
+            "name": "session_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            },
+            "description": "URL path parameter 'session_id'"
+          },
+          {
+            "name": "Idempotency-Key",
+            "in": "header",
+            "required": false,
+            "schema": {
+              "type": "string"
+            },
+            "description": "Unique client idempotency token (§42)"
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "HTTP 200 response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AcpCheckoutSessionResponse"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "HTTP 400 response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "HTTP 401 response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "HTTP 403 response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "HTTP 404 response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "HTTP 409 response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "HTTP 422 response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          },
+          "429": {
+            "$ref": "#/components/responses/429"
+          },
+          "503": {
+            "description": "HTTP 503 response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          }
+        },
+        "x-idempotency": "header",
+        "x-rate-limit-class": "financial",
+        "x-auth-mode": "bearer",
+        "x-required-scopes": [
+          "commerce:write"
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/AcpCheckoutSessionUpdateRequest"
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/protocols/acp/checkout_sessions/{session_id}/complete": {
+      "post": {
+        "operationId": "proto_acp_checkout_session_complete",
+        "summary": "Complete an ACP Checkout Session (Alias)",
+        "description": "Complete an ACP Checkout Session (Alias)",
+        "tags": [
+          "Protocols"
+        ],
+        "security": [
+          {
+            "bearerAuth": [
+              "commerce:write"
+            ]
+          },
+          {
+            "dpop": [
+              "commerce:write"
+            ]
+          }
+        ],
+        "parameters": [
+          {
+            "name": "session_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            },
+            "description": "URL path parameter 'session_id'"
+          },
+          {
+            "name": "Idempotency-Key",
+            "in": "header",
+            "required": false,
+            "schema": {
+              "type": "string"
+            },
+            "description": "Unique client idempotency token (§42)"
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "HTTP 200 response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AcpCheckoutSessionCompleteResponse"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "HTTP 400 response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "HTTP 401 response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "HTTP 403 response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "HTTP 404 response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "HTTP 409 response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "HTTP 422 response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          },
+          "429": {
+            "$ref": "#/components/responses/429"
+          },
+          "503": {
+            "description": "HTTP 503 response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          }
+        },
+        "x-idempotency": "header",
+        "x-rate-limit-class": "financial",
+        "x-auth-mode": "bearer",
+        "x-required-scopes": [
+          "commerce:write"
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/AcpCheckoutSessionCompleteRequest"
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/protocols/acp/checkout_sessions/{session_id}/cancel": {
+      "post": {
+        "operationId": "proto_acp_checkout_session_cancel",
+        "summary": "Cancel an ACP Checkout Session (Alias)",
+        "description": "Cancel an ACP Checkout Session (Alias)",
+        "tags": [
+          "Protocols"
+        ],
+        "security": [
+          {
+            "bearerAuth": [
+              "commerce:write"
+            ]
+          },
+          {
+            "dpop": [
+              "commerce:write"
+            ]
+          }
+        ],
+        "parameters": [
+          {
+            "name": "session_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            },
+            "description": "URL path parameter 'session_id'"
+          },
+          {
+            "name": "Idempotency-Key",
+            "in": "header",
+            "required": false,
+            "schema": {
+              "type": "string"
+            },
+            "description": "Unique client idempotency token (§42)"
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "HTTP 200 response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AcpCheckoutSessionResponse"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "HTTP 400 response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "HTTP 401 response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "HTTP 403 response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "HTTP 404 response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "HTTP 409 response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          },
+          "429": {
+            "$ref": "#/components/responses/429"
+          },
+          "503": {
+            "description": "HTTP 503 response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          }
+        },
+        "x-idempotency": "header",
+        "x-rate-limit-class": "financial",
+        "x-auth-mode": "bearer",
+        "x-required-scopes": [
+          "commerce:write"
+        ]
+      }
+    },
+    "/api/v1/protocols/acp/checkout_sessions/{session_id}/expire": {
+      "post": {
+        "operationId": "proto_acp_checkout_session_expire",
+        "summary": "Expire an ACP Checkout Session (Alias)",
+        "description": "Expire an ACP Checkout Session (Alias)",
+        "tags": [
+          "Protocols"
+        ],
+        "security": [
+          {
+            "bearerAuth": [
+              "commerce:write"
+            ]
+          },
+          {
+            "dpop": [
+              "commerce:write"
+            ]
+          }
+        ],
+        "parameters": [
+          {
+            "name": "session_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            },
+            "description": "URL path parameter 'session_id'"
+          },
+          {
+            "name": "Idempotency-Key",
+            "in": "header",
+            "required": false,
+            "schema": {
+              "type": "string"
+            },
+            "description": "Unique client idempotency token (§42)"
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "HTTP 200 response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AcpCheckoutSessionResponse"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "HTTP 400 response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "HTTP 401 response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "HTTP 403 response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "HTTP 404 response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "HTTP 409 response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          },
+          "429": {
+            "$ref": "#/components/responses/429"
+          },
+          "503": {
+            "description": "HTTP 503 response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          }
+        },
+        "x-idempotency": "header",
+        "x-rate-limit-class": "financial",
+        "x-auth-mode": "bearer",
+        "x-required-scopes": [
+          "commerce:write"
+        ]
+      }
+    },
+    "/api/v1/protocols/ap2/v0.2/checkouts/{session_id}/mandates": {
+      "post": {
+        "operationId": "protocol_ap2_v02_checkouts_mandates",
+        "summary": "AP2 v0.2 Mandate Verification",
+        "description": "AP2 v0.2 Mandate Verification",
+        "tags": [
+          "Protocols"
+        ],
+        "security": [
+          {
+            "bearerAuth": [
+              "commerce:write"
+            ]
+          },
+          {
+            "dpop": [
+              "commerce:write"
+            ]
+          }
+        ],
+        "parameters": [
+          {
+            "name": "session_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            },
+            "description": "URL path parameter 'session_id'"
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "HTTP 200 response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Ap2MandateResponse"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "HTTP 400 response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "HTTP 401 response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "HTTP 403 response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "HTTP 422 response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          },
+          "429": {
+            "$ref": "#/components/responses/429"
+          },
+          "503": {
+            "description": "HTTP 503 response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          }
+        },
+        "x-idempotency": "body",
+        "x-rate-limit-class": "financial",
+        "x-auth-mode": "bearer",
+        "x-required-scopes": [
+          "commerce:write"
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/Ap2V02MandateRequest"
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/protocols/ap2/mandates": {
+      "post": {
+        "operationId": "protocol_ap2_mandates",
+        "summary": "Agent Payment Protocol (AP2) Mandate Management",
+        "description": "Agent Payment Protocol (AP2) Mandate Management",
+        "tags": [
+          "Protocols"
+        ],
+        "security": [
+          {
+            "bearerAuth": [
+              "commerce:write"
+            ]
+          },
+          {
+            "dpop": [
+              "commerce:write"
+            ]
+          }
+        ],
+        "parameters": [],
+        "responses": {
+          "200": {
+            "description": "HTTP 200 response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Ap2MandateResponse"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "HTTP 400 response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "HTTP 401 response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "HTTP 403 response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "HTTP 409 response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "HTTP 422 response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          },
+          "429": {
+            "$ref": "#/components/responses/429"
+          },
+          "503": {
+            "description": "HTTP 503 response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          }
+        },
+        "x-idempotency": "body",
+        "x-rate-limit-class": "financial",
+        "x-auth-mode": "bearer",
+        "x-required-scopes": [
+          "commerce:write"
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/Ap2MandateRequest"
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/protocols/ap2/payments": {
+      "post": {
+        "operationId": "protocol_ap2_payments",
+        "summary": "Agent Payment Protocol (AP2) Payment Execution",
+        "description": "Agent Payment Protocol (AP2) Payment Execution",
+        "tags": [
+          "Protocols"
+        ],
+        "security": [
+          {
+            "bearerAuth": [
+              "commerce:write"
+            ]
+          },
+          {
+            "dpop": [
+              "commerce:write"
+            ]
+          }
+        ],
+        "parameters": [],
+        "responses": {
+          "200": {
+            "description": "HTTP 200 response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Ap2MandateResponse"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "HTTP 400 response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "HTTP 401 response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "HTTP 403 response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "HTTP 409 response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "HTTP 422 response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          },
+          "429": {
+            "$ref": "#/components/responses/429"
+          },
+          "503": {
+            "description": "HTTP 503 response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          }
+        },
+        "x-idempotency": "body",
+        "x-rate-limit-class": "financial",
+        "x-auth-mode": "bearer",
+        "x-required-scopes": [
+          "commerce:write"
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/Ap2MandateRequest"
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/protocols/uap/rpc": {
+      "post": {
+        "operationId": "protocol_uap_rpc",
+        "summary": "Universal Agent Protocol (UAP) RPC invocation",
+        "description": "Universal Agent Protocol (UAP) RPC invocation",
+        "tags": [
+          "Protocols"
+        ],
+        "security": [
+          {
+            "bearerAuth": [
+              "commerce:write"
+            ]
+          },
+          {
+            "dpop": [
+              "commerce:write"
+            ]
+          }
+        ],
+        "parameters": [],
+        "responses": {
+          "200": {
+            "description": "HTTP 200 response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/UapRpcResponse"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "HTTP 400 response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "HTTP 401 response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "HTTP 403 response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "HTTP 409 response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "HTTP 422 response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          },
+          "429": {
+            "$ref": "#/components/responses/429"
+          },
+          "503": {
+            "description": "HTTP 503 response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          }
+        },
+        "x-idempotency": "body",
+        "x-rate-limit-class": "financial",
+        "x-auth-mode": "bearer",
+        "x-required-scopes": [
+          "commerce:write"
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/UapRpcRequest"
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/protocols/uap/messages": {
+      "post": {
+        "operationId": "protocol_uap_messages",
+        "summary": "Universal Agent Protocol (UAP) Message dispatch",
+        "description": "Universal Agent Protocol (UAP) Message dispatch",
+        "tags": [
+          "Protocols"
+        ],
+        "security": [
+          {
+            "bearerAuth": [
+              "commerce:write"
+            ]
+          },
+          {
+            "dpop": [
+              "commerce:write"
+            ]
+          }
+        ],
+        "parameters": [],
+        "responses": {
+          "200": {
+            "description": "HTTP 200 response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/UapRpcResponse"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "HTTP 400 response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "HTTP 401 response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "HTTP 403 response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "HTTP 409 response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "HTTP 422 response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          },
+          "429": {
+            "$ref": "#/components/responses/429"
+          },
+          "503": {
+            "description": "HTTP 503 response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          }
+        },
+        "x-idempotency": "body",
+        "x-rate-limit-class": "financial",
+        "x-auth-mode": "bearer",
+        "x-required-scopes": [
+          "commerce:write"
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/UapRpcRequest"
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/protocols/x402/pay": {
+      "post": {
+        "operationId": "protocol_x402_pay",
+        "summary": "x402 Protocol Payment fulfillment",
+        "description": "x402 Protocol Payment fulfillment",
+        "tags": [
+          "Protocols"
+        ],
+        "security": [
+          {
+            "bearerAuth": [
+              "commerce:write"
+            ]
+          },
+          {
+            "dpop": [
+              "commerce:write"
+            ]
+          }
+        ],
+        "parameters": [],
+        "responses": {
+          "200": {
+            "description": "HTTP 200 response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/X402PaymentResponse"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "HTTP 400 response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "HTTP 401 response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "HTTP 403 response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "HTTP 409 response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "HTTP 422 response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          },
+          "429": {
+            "$ref": "#/components/responses/429"
+          },
+          "503": {
+            "description": "HTTP 503 response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          }
+        },
+        "x-idempotency": "body",
+        "x-rate-limit-class": "financial",
+        "x-auth-mode": "bearer",
+        "x-required-scopes": [
+          "commerce:write"
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/X402PaymentRequest"
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/protocols/x402/challenge": {
+      "post": {
+        "operationId": "protocol_x402_challenge",
+        "summary": "x402 Protocol Challenge settlement",
+        "description": "x402 Protocol Challenge settlement",
+        "tags": [
+          "Protocols"
+        ],
+        "security": [
+          {
+            "bearerAuth": [
+              "commerce:write"
+            ]
+          },
+          {
+            "dpop": [
+              "commerce:write"
+            ]
+          }
+        ],
+        "parameters": [],
+        "responses": {
+          "200": {
+            "description": "HTTP 200 response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/X402PaymentResponse"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "HTTP 400 response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "HTTP 401 response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "HTTP 403 response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "HTTP 409 response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "HTTP 422 response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          },
+          "429": {
+            "$ref": "#/components/responses/429"
+          },
+          "503": {
+            "description": "HTTP 503 response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          }
+        },
+        "x-idempotency": "body",
+        "x-rate-limit-class": "financial",
+        "x-auth-mode": "bearer",
+        "x-required-scopes": [
+          "commerce:write"
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/X402PaymentRequest"
+              }
+            }
+          }
+        }
+      }
+    }
+  },
+  "components": {
+    "schemas": {
+      "ErrorEnvelope": {
+        "type": "object",
+        "required": [
+          "error",
+          "code",
+          "request_id"
+        ],
+        "properties": {
+          "error": {
+            "type": "string",
+            "description": "Human-readable error description"
+          },
+          "code": {
+            "type": "string",
+            "description": "Machine-readable standard error code"
+          },
+          "request_id": {
+            "type": "string",
+            "description": "Unique request correlation ID"
+          },
+          "trace_id": {
+            "type": "string",
+            "description": "W3C distributed trace identifier"
+          },
+          "details": {
+            "type": "object",
+            "additionalProperties": true,
+            "description": "Optional contextual error parameters"
+          }
+        },
+        "additionalProperties": false
+      },
+      "Money": {
+        "type": "object",
+        "required": [
+          "minor_units",
+          "currency"
+        ],
+        "properties": {
+          "minor_units": {
+            "type": "integer",
+            "description": "Amount in integer minor currency units (e.g. 10000 = ₹100.00)"
+          },
+          "currency": {
+            "type": "string",
+            "pattern": "^[A-Z]{3}$",
+            "description": "ISO 4217 three-letter currency code"
+          }
+        },
+        "additionalProperties": false
+      },
+      "HealthResponse": {
+        "type": "object",
+        "required": [
+          "status"
+        ],
+        "properties": {
+          "status": {
+            "type": "string",
+            "enum": [
+              "ok",
+              "healthy"
+            ]
+          },
+          "timestamp": {
+            "type": "string"
+          },
+          "version": {
+            "type": "string"
+          }
+        },
+        "additionalProperties": true
+      },
+      "ReadinessSuccessResponse": {
+        "type": "object",
+        "required": [
+          "status",
+          "ready"
+        ],
+        "properties": {
+          "status": {
+            "type": "string",
+            "enum": [
+              "ready",
+              "ok"
+            ]
+          },
+          "ready": {
+            "type": "boolean",
+            "enum": [
+              true
+            ]
+          },
+          "checks": {
+            "type": "object",
+            "additionalProperties": true
+          }
+        },
+        "additionalProperties": true
+      },
+      "ReadinessFailureResponse": {
+        "type": "object",
+        "required": [
+          "status",
+          "ready"
+        ],
+        "properties": {
+          "status": {
+            "type": "string",
+            "enum": [
+              "not_ready",
+              "error"
+            ]
+          },
+          "ready": {
+            "type": "boolean",
+            "enum": [
+              false
+            ]
+          },
+          "reasons": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          }
+        },
+        "additionalProperties": true
+      },
+      "MetricsResponse": {
+        "type": "object",
+        "additionalProperties": true,
+        "description": "Prometheus or JSON format metrics export"
+      },
+      "SbomResponse": {
+        "type": "object",
+        "additionalProperties": true,
+        "description": "CycloneDX 1.7 SBOM & SLSA provenance document"
+      },
+      "OpenApiDocument": {
+        "type": "object",
+        "additionalProperties": true,
+        "description": "OpenAPI 3.2.0 Specification Document"
+      },
+      "AgentCommerceDiscoveryResponse": {
+        "type": "object",
+        "additionalProperties": true,
+        "description": "Agent commerce protocol discovery metadata"
+      },
+      "AgentCapabilityDiscoveryResponse": {
+        "type": "object",
+        "additionalProperties": true,
+        "description": "Agent capability discovery declaration"
+      },
+      "SystemConfigResponse": {
+        "type": "object",
+        "required": [
+          "environment",
+          "payment_provider"
+        ],
+        "properties": {
+          "environment": {
+            "type": "string"
+          },
+          "payment_provider": {
+            "type": "string"
+          },
+          "payment_provider_implementation": {
+            "type": "string"
+          },
+          "decision_engine": {
+            "type": "string"
+          },
+          "persistence": {
+            "type": "string"
+          },
+          "demo_data_seeded": {
+            "type": "boolean"
+          },
+          "require_observability_auth": {
+            "type": "boolean"
+          },
+          "capabilities": {
+            "type": "object",
+            "additionalProperties": true
+          }
+        },
+        "additionalProperties": true
+      },
+      "EmergencyStatusResponse": {
+        "type": "object",
+        "required": [
+          "paused",
+          "status"
+        ],
+        "properties": {
+          "paused": {
+            "type": "boolean"
+          },
+          "status": {
+            "type": "string"
+          },
+          "reason": {
+            "type": "string"
+          },
+          "updated_at": {
+            "type": "string"
+          }
+        },
+        "additionalProperties": true
+      },
+      "EmergencyPauseRequest": {
+        "type": "object",
+        "properties": {
+          "reason": {
+            "type": "string",
+            "description": "Operational reason for emergency pause"
+          }
+        },
+        "additionalProperties": false
+      },
+      "EmergencyResumeRequest": {
+        "type": "object",
+        "properties": {
+          "reason": {
+            "type": "string",
+            "description": "Operational reason for resume"
+          }
+        },
+        "additionalProperties": false
+      },
+      "CatalogSearchResponse": {
+        "type": "object",
+        "required": [
+          "products"
+        ],
+        "properties": {
+          "products": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "additionalProperties": true
+            }
+          },
+          "count": {
+            "type": "integer"
+          }
+        },
+        "additionalProperties": true
+      },
+      "ProductDetailResponse": {
+        "type": "object",
+        "required": [
+          "product_id",
+          "title"
+        ],
+        "properties": {
+          "product_id": {
+            "type": "string"
+          },
+          "merchant_id": {
+            "type": "string"
+          },
+          "title": {
+            "type": "string"
+          },
+          "category": {
+            "type": "string"
+          },
+          "variants": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "additionalProperties": true
+            }
+          }
+        },
+        "additionalProperties": true
+      },
+      "ProductInventoryResponse": {
+        "type": "object",
+        "required": [
+          "variant_id",
+          "available"
+        ],
+        "properties": {
+          "variant_id": {
+            "type": "string"
+          },
+          "available": {
+            "type": "integer"
+          }
+        },
+        "additionalProperties": true
+      },
+      "ProductEvidenceResponse": {
+        "type": "object",
+        "required": [
+          "evidence"
+        ],
+        "properties": {
+          "evidence": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "additionalProperties": true
+            }
+          }
+        },
+        "additionalProperties": true
+      },
+      "CartCreateRequest": {
+        "type": "object",
+        "properties": {
+          "merchant_id": {
+            "type": "string"
+          },
+          "currency": {
+            "type": "string"
+          }
+        },
+        "additionalProperties": false
+      },
+      "CartResponse": {
+        "type": "object",
+        "required": [
+          "cart_id",
+          "status",
+          "items"
+        ],
+        "properties": {
+          "cart_id": {
+            "type": "string"
+          },
+          "merchant_id": {
+            "type": "string"
+          },
+          "status": {
+            "type": "string"
+          },
+          "currency": {
+            "type": "string"
+          },
+          "items": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "additionalProperties": true
+            }
+          },
+          "total_minor_units": {
+            "type": "integer"
+          }
+        },
+        "additionalProperties": true
+      },
+      "CartAddItemRequest": {
+        "type": "object",
+        "required": [
+          "variant_id",
+          "quantity"
+        ],
+        "properties": {
+          "variant_id": {
+            "type": "string"
+          },
+          "quantity": {
+            "type": "integer",
+            "minimum": 1
+          }
+        },
+        "additionalProperties": false
+      },
+      "CartRemoveItemRequest": {
+        "type": "object",
+        "required": [
+          "variant_id"
+        ],
+        "properties": {
+          "variant_id": {
+            "type": "string"
+          }
+        },
+        "additionalProperties": false
+      },
+      "CartCheckoutRequest": {
+        "type": "object",
+        "required": [
+          "cart_id"
+        ],
+        "properties": {
+          "cart_id": {
+            "type": "string"
+          },
+          "idempotency_key": {
+            "type": "string"
+          },
+          "approval_id": {
+            "type": "string"
+          },
+          "intent_purpose": {
+            "type": "string"
+          }
+        },
+        "additionalProperties": true
+      },
+      "CartCheckoutResponse": {
+        "type": "object",
+        "required": [
+          "status"
+        ],
+        "properties": {
+          "status": {
+            "type": "string"
+          },
+          "action_id": {
+            "type": "string"
+          },
+          "order_id": {
+            "type": "string"
+          },
+          "payment_id": {
+            "type": "string"
+          },
+          "approval_id": {
+            "type": "string"
+          }
+        },
+        "additionalProperties": true
+      },
+      "ActionSubmissionRequest": {
+        "type": "object",
+        "required": [
+          "action",
+          "resource_id",
+          "amount_minor",
+          "currency"
+        ],
+        "properties": {
+          "domain": {
+            "type": "string",
+            "default": "commerce"
+          },
+          "action": {
+            "type": "string"
+          },
+          "resource_type": {
+            "type": "string",
+            "default": "product"
+          },
+          "resource_id": {
+            "type": "string"
+          },
+          "variant_id": {
+            "type": "string"
+          },
+          "amount_minor": {
+            "type": "integer",
+            "minimum": 1
+          },
+          "currency": {
+            "type": "string",
+            "pattern": "^[A-Z]{3}$"
+          },
+          "intent_purpose": {
+            "type": "string"
+          },
+          "quantity": {
+            "type": "integer",
+            "default": 1
+          },
+          "idempotency_key": {
+            "type": "string"
+          },
+          "approval_id": {
+            "type": "string"
+          }
+        },
+        "additionalProperties": true
+      },
+      "ActionSubmissionResponse": {
+        "type": "object",
+        "required": [
+          "status"
+        ],
+        "properties": {
+          "status": {
+            "type": "string"
+          },
+          "action_id": {
+            "type": "string"
+          },
+          "order_id": {
+            "type": "string"
+          },
+          "payment_id": {
+            "type": "string"
+          },
+          "approval_id": {
+            "type": "string"
+          }
+        },
+        "additionalProperties": true
+      },
+      "ToolExecutionRequest": {
+        "type": "object",
+        "required": [
+          "parameters"
+        ],
+        "properties": {
+          "parameters": {
+            "type": "object",
+            "additionalProperties": true
+          }
+        },
+        "additionalProperties": true
+      },
+      "ToolExecutionResponse": {
+        "type": "object",
+        "required": [
+          "result"
+        ],
+        "properties": {
+          "result": {
+            "type": "object",
+            "additionalProperties": true
+          },
+          "tool_name": {
+            "type": "string"
+          }
+        },
+        "additionalProperties": true
+      },
+      "ApprovalsListResponse": {
+        "type": "object",
+        "required": [
+          "approvals"
+        ],
+        "properties": {
+          "approvals": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "additionalProperties": true
+            }
+          },
+          "count": {
+            "type": "integer"
+          }
+        },
+        "additionalProperties": true
+      },
+      "ApprovalDetailResponse": {
+        "type": "object",
+        "required": [
+          "approval_id",
+          "status"
+        ],
+        "properties": {
+          "approval_id": {
+            "type": "string"
+          },
+          "status": {
+            "type": "string"
+          },
+          "action": {
+            "type": "object",
+            "additionalProperties": true
+          },
+          "amount": {
+            "$ref": "#/components/schemas/Money"
+          },
+          "merchant_id": {
+            "type": "string"
+          },
+          "binding": {
+            "type": "object",
+            "additionalProperties": true
+          }
+        },
+        "additionalProperties": true
+      },
+      "ApprovalDecisionRequest": {
+        "type": "object",
+        "properties": {
+          "approver_id": {
+            "type": "string"
+          },
+          "reason": {
+            "type": "string"
+          }
+        },
+        "additionalProperties": true
+      },
+      "ApprovalDecisionResponse": {
+        "type": "object",
+        "required": [
+          "approval_id",
+          "status"
+        ],
+        "properties": {
+          "approval_id": {
+            "type": "string"
+          },
+          "status": {
+            "type": "string"
+          }
+        },
+        "additionalProperties": true
+      },
+      "ApprovalExecuteRequest": {
+        "type": "object",
+        "properties": {
+          "idempotency_key": {
+            "type": "string"
+          }
+        },
+        "additionalProperties": true
+      },
+      "ApprovalExecuteResponse": {
+        "type": "object",
+        "required": [
+          "status"
+        ],
+        "properties": {
+          "status": {
+            "type": "string"
+          },
+          "order_id": {
+            "type": "string"
+          },
+          "payment_id": {
+            "type": "string"
+          }
+        },
+        "additionalProperties": true
+      },
+      "GenericWebhookPayload": {
+        "type": "object",
+        "required": [
+          "event",
+          "transaction_id"
+        ],
+        "properties": {
+          "event": {
+            "type": "string"
+          },
+          "transaction_id": {
+            "type": "string"
+          },
+          "amount_minor": {
+            "type": "integer"
+          },
+          "currency": {
+            "type": "string"
+          },
+          "timestamp": {
+            "type": "string"
+          }
+        },
+        "additionalProperties": true
+      },
+      "RazorpayWebhookPayload": {
+        "type": "object",
+        "required": [
+          "event",
+          "payload"
+        ],
+        "properties": {
+          "event": {
+            "type": "string"
+          },
+          "payload": {
+            "type": "object",
+            "additionalProperties": true
+          },
+          "created_at": {
+            "type": "integer"
+          }
+        },
+        "additionalProperties": true
+      },
+      "StripeWebhookPayload": {
+        "type": "object",
+        "required": [
+          "type",
+          "data"
+        ],
+        "properties": {
+          "id": {
+            "type": "string"
+          },
+          "type": {
+            "type": "string"
+          },
+          "data": {
+            "type": "object",
+            "additionalProperties": true
+          },
+          "created": {
+            "type": "integer"
+          }
+        },
+        "additionalProperties": true
+      },
+      "WebhookSuccessResponse": {
+        "type": "object",
+        "required": [
+          "status"
+        ],
+        "properties": {
+          "status": {
+            "type": "string",
+            "enum": [
+              "processed",
+              "success"
+            ]
+          },
+          "event_id": {
+            "type": "string"
+          }
+        },
+        "additionalProperties": true
+      },
+      "WebhookQuarantinedResponse": {
+        "type": "object",
+        "required": [
+          "status",
+          "quarantined"
+        ],
+        "properties": {
+          "status": {
+            "type": "string",
+            "enum": [
+              "quarantined"
+            ]
+          },
+          "quarantined": {
+            "type": "boolean",
+            "enum": [
+              true
+            ]
+          },
+          "reason": {
+            "type": "string"
+          }
+        },
+        "additionalProperties": true
+      },
+      "AcpCheckoutRequest": {
+        "type": "object",
+        "required": [
+          "acp_version"
+        ],
+        "properties": {
+          "acp_version": {
+            "type": "string"
+          },
+          "action": {
+            "type": "object",
+            "additionalProperties": true
+          }
+        },
+        "additionalProperties": true
+      },
+      "AcpCheckoutResponse": {
+        "type": "object",
+        "required": [
+          "acp_version",
+          "status"
+        ],
+        "properties": {
+          "acp_version": {
+            "type": "string"
+          },
+          "status": {
+            "type": "string"
+          }
+        },
+        "additionalProperties": true
+      },
+      "AcpCheckoutSessionCreateRequest": {
+        "type": "object",
+        "required": [
+          "items"
+        ],
+        "properties": {
+          "items": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "additionalProperties": true
+            }
+          },
+          "ttl_seconds": {
+            "type": "integer"
+          }
+        },
+        "additionalProperties": true
+      },
+      "AcpCheckoutSessionUpdateRequest": {
+        "type": "object",
+        "properties": {
+          "items": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "additionalProperties": true
+            }
+          }
+        },
+        "additionalProperties": true
+      },
+      "AcpCheckoutSessionCompleteRequest": {
+        "type": "object",
+        "properties": {
+          "payment_data": {
+            "type": "object",
+            "additionalProperties": true
+          }
+        },
+        "additionalProperties": true
+      },
+      "AcpCheckoutSessionResponse": {
+        "type": "object",
+        "required": [
+          "id",
+          "status",
+          "cart"
+        ],
+        "properties": {
+          "id": {
+            "type": "string"
+          },
+          "object": {
+            "type": "string"
+          },
+          "status": {
+            "type": "string"
+          },
+          "api_version": {
+            "type": "string"
+          },
+          "created_at": {
+            "type": "integer"
+          },
+          "updated_at": {
+            "type": "integer"
+          },
+          "expires_at": {
+            "type": "integer"
+          },
+          "cart": {
+            "type": "object",
+            "additionalProperties": true
+          },
+          "buyer": {
+            "type": "object",
+            "additionalProperties": true
+          },
+          "merchant_id": {
+            "type": "string"
+          }
+        },
+        "additionalProperties": true
+      },
+      "AcpCheckoutSessionCompleteResponse": {
+        "type": "object",
+        "required": [
+          "session",
+          "result"
+        ],
+        "properties": {
+          "session": {
+            "type": "object",
+            "additionalProperties": true
+          },
+          "result": {
+            "type": "object",
+            "additionalProperties": true
+          }
+        },
+        "additionalProperties": true
+      },
+      "Ap2V02MandateRequest": {
+        "type": "object",
+        "required": [
+          "checkout_jwt",
+          "checkout_mandate_sd_jwt",
+          "payment_mandate_sd_jwt"
+        ],
+        "properties": {
+          "checkout_jwt": {
+            "type": "string"
+          },
+          "checkout_mandate_sd_jwt": {
+            "type": "string"
+          },
+          "payment_mandate_sd_jwt": {
+            "type": "string"
+          },
+          "expected_merchant_id": {
+            "type": "string"
+          },
+          "expected_amount_minor": {
+            "type": "integer"
+          },
+          "expected_currency": {
+            "type": "string"
+          }
+        },
+        "additionalProperties": false
+      },
+      "Ap2MandateRequest": {
+        "type": "object",
+        "required": [
+          "ap2_mandate"
+        ],
+        "properties": {
+          "ap2_mandate": {
+            "type": "object",
+            "additionalProperties": true
+          }
+        },
+        "additionalProperties": true
+      },
+      "Ap2MandateResponse": {
+        "type": "object",
+        "required": [
+          "mandate_id",
+          "status"
+        ],
+        "properties": {
+          "mandate_id": {
+            "type": "string"
+          },
+          "status": {
+            "type": "string"
+          }
+        },
+        "additionalProperties": true
+      },
+      "UapRpcRequest": {
+        "type": "object",
+        "required": [
+          "jsonrpc",
+          "method"
+        ],
+        "properties": {
+          "jsonrpc": {
+            "type": "string",
+            "enum": [
+              "2.0"
+            ]
+          },
+          "method": {
+            "type": "string"
+          },
+          "params": {
+            "type": "object",
+            "additionalProperties": true
+          },
+          "id": {
+            "type": "string"
+          }
+        },
+        "additionalProperties": true
+      },
+      "UapRpcResponse": {
+        "type": "object",
+        "required": [
+          "jsonrpc"
+        ],
+        "properties": {
+          "jsonrpc": {
+            "type": "string",
+            "enum": [
+              "2.0"
+            ]
+          },
+          "result": {
+            "type": "object",
+            "additionalProperties": true
+          },
+          "error": {
+            "type": "object",
+            "additionalProperties": true
+          },
+          "id": {
+            "type": "string"
+          }
+        },
+        "additionalProperties": true
+      },
+      "X402PaymentRequest": {
+        "type": "object",
+        "required": [
+          "x402_token"
+        ],
+        "properties": {
+          "x402_token": {
+            "type": "string"
+          },
+          "proof": {
+            "type": "string"
+          }
+        },
+        "additionalProperties": true
+      },
+      "X402PaymentResponse": {
+        "type": "object",
+        "required": [
+          "status"
+        ],
+        "properties": {
+          "status": {
+            "type": "string"
+          },
+          "receipt": {
+            "type": "string"
+          }
+        },
+        "additionalProperties": true
+      }
+    },
+    "securitySchemes": {
+      "bearerAuth": {
+        "type": "http",
+        "scheme": "bearer",
+        "bearerFormat": "JWT",
+        "description": "RFC 6750 / RFC 9068 JWT Bearer token"
+      },
+      "dpop": {
+        "type": "apiKey",
+        "name": "DPoP",
+        "in": "header",
+        "description": "RFC 9449 Demonstrating Proof-of-Possession (DPoP) header"
+      },
+      "apiKey": {
+        "type": "apiKey",
+        "name": "X-API-Key",
+        "in": "header",
+        "description": "Platform API Key (development/testing)"
+      },
+      "razorpaySignature": {
+        "type": "apiKey",
+        "name": "X-Razorpay-Signature",
+        "in": "header",
+        "description": "Razorpay HMAC-SHA256 webhook signature header"
+      },
+      "stripeSignature": {
+        "type": "apiKey",
+        "name": "Stripe-Signature",
+        "in": "header",
+        "description": "Stripe HMAC-SHA256 webhook signature header with timestamp"
+      }
+    },
+    "headers": {
+      "RateLimit-Limit": {
+        "description": "Maximum requests permitted per time window",
+        "schema": {
+          "type": "integer"
+        }
+      },
+      "RateLimit-Remaining": {
+        "description": "Remaining requests available in current rate limit window",
+        "schema": {
+          "type": "integer"
+        }
+      },
+      "RateLimit-Reset": {
+        "description": "Seconds until rate limit window quota resets",
+        "schema": {
+          "type": "integer"
+        }
+      },
+      "Retry-After": {
+        "description": "Seconds to wait before retrying request after receiving HTTP 429",
+        "schema": {
+          "type": "integer"
+        }
+      }
+    },
+    "responses": {
+      "429": {
+        "description": "Too Many Requests - Rate limit exceeded (§12, Req 15.4)",
+        "headers": {
+          "RateLimit-Limit": {
+            "$ref": "#/components/headers/RateLimit-Limit"
+          },
+          "RateLimit-Remaining": {
+            "$ref": "#/components/headers/RateLimit-Remaining"
+          },
+          "RateLimit-Reset": {
+            "$ref": "#/components/headers/RateLimit-Reset"
+          },
+          "Retry-After": {
+            "$ref": "#/components/headers/Retry-After"
+          }
+        },
+        "content": {
+          "application/json": {
+            "schema": {
+              "$ref": "#/components/schemas/ErrorEnvelope"
+            }
+          }
+        }
+      }
+    }
+  }
+}

@@ -296,7 +296,7 @@ def test_uap_adapter_whitespace_capability_fails_closed_at_domain() -> None:
         "tenant": "tenant_01",
         "principal": "user_01",
         "method": "   .   ",
-        "params": {"product_id": "prod_01", "price_minor": 100},
+        "params": {"product_id": "prod_01", "price_minor": 100, "currency": "INR"},
     }
     msg = adapter.parse_payload(raw)
     with pytest.raises(InvalidActionRequestError, match="must be a non-empty string"):
@@ -320,7 +320,7 @@ def test_api_uap_rpc_malformed_capability_returns_standard_error(
         },
         "payload": {
             "capability": "malformed_no_dot",
-            "parameters": {"product_id": "prod_01", "price_minor": 100},
+            "parameters": {"product_id": "prod_01", "price_minor": 100, "currency": "INR"},
         },
     }
     status, body = client.post("/api/v1/protocols/uap/rpc", json_body=payload, headers=headers)
@@ -343,7 +343,7 @@ def test_api_uap_rpc_whitespace_capability_returns_422(
         "tenant": "tenant_01",
         "principal": "user_01",
         "method": "   .   ",
-        "params": {"product_id": "prod_01", "price_minor": 100},
+        "params": {"product_id": "prod_01", "price_minor": 100, "currency": "INR"},
     }
     status, body = client.post("/api/v1/protocols/uap/rpc", json_body=payload, headers=headers)
     assert status == 422
@@ -381,7 +381,7 @@ def test_x402_challenge_header_formatting_and_escaping() -> None:
     ],
 )
 def test_x402_adapter_rejects_negative_and_invalid_amounts_direct(bad_amount: Any) -> None:
-    adapter = X402Adapter()
+    adapter = X402Adapter(signing_secret="test_secret_for_x402_signing_32_bytes_long!")
     raw = {
         "x402_version": "1.0",
         "challenge_id": "chal_01",
@@ -429,12 +429,13 @@ def test_api_x402_rejects_negative_amounts(
     ],
 )
 def test_x402_adapter_missing_required_fields_fails_closed(missing_fld: str) -> None:
-    adapter = X402Adapter()
+    adapter = X402Adapter(signing_secret="test_secret_for_x402_signing_32_bytes_long!")
     raw: dict[str, Any] = {
         "x402_version": "1.0",
         "challenge_id": "chal_01",
         "resource_uri": "https://api.example.com/data",
         "amount_minor": 100,
+        "currency": "USD",
         "agent_id": "agent_01",
         "principal_id": "user_01",
         "tenant_id": "tenant_01",
@@ -454,6 +455,7 @@ def test_api_x402_missing_resource_uri_returns_422(
         "x402_version": "1.0",
         "challenge_id": "chal_no_uri",
         "amount_minor": 100,
+        "currency": "USD",
         "agent_id": "agent_01",
         "principal_id": "user_01",
         "tenant_id": "tenant_01",
@@ -465,13 +467,14 @@ def test_api_x402_missing_resource_uri_returns_422(
 
 def test_x402_null_challenge_and_uri_stringification_finding() -> None:
     """Documents finding: raw_data.get('challenge_id') returning None becomes string 'None'."""
-    adapter = X402Adapter()
+    adapter = X402Adapter(signing_secret="test_secret_for_x402_signing_32_bytes_long!")
     req = adapter.parse_payload(
         {
             "x402_version": "1.0",
             "challenge_id": None,
             "resource_uri": None,
             "amount_minor": 100,
+            "currency": "USD",
             "agent_id": "agent_01",
             "principal_id": "user_01",
             "tenant_id": "tenant_01",
@@ -502,7 +505,7 @@ def test_uap_urn_parsing_variations() -> None:
         },
         "payload": {
             "capability": "commerce.purchase",
-            "parameters": {"product_id": "prod_01", "price_minor": 100},
+            "parameters": {"product_id": "prod_01", "price_minor": 100, "currency": "INR"},
         },
     }
     req1 = adapter.parse_payload(raw1)
@@ -541,7 +544,7 @@ def test_api_cross_tenant_header_payload_mismatch_denied(
         },
         "payload": {
             "capability": "commerce.purchase",
-            "parameters": {"product_id": "prod_01", "price_minor": 100},
+            "parameters": {"product_id": "prod_01", "price_minor": 100, "currency": "INR"},
         },
     }
     status, body = client.post(
@@ -556,6 +559,7 @@ def test_api_cross_tenant_header_payload_mismatch_denied(
         "challenge_id": "chal_ct_1",
         "resource_uri": "https://api.market.com/feed",
         "amount_minor": 100,
+        "currency": "INR",
         "agent_id": "agent_01",
         "principal_id": "user_01",
         "tenant_id": "tenant_02",
@@ -585,7 +589,12 @@ def test_api_uap_revoked_and_suspended_agents_fail_closed(
         },
         "payload": {
             "capability": "commerce.purchase",
-            "parameters": {"product_id": "prod_01", "variant_id": "var_01", "price_minor": 1000},
+            "parameters": {
+                "product_id": "prod_01",
+                "variant_id": "var_01",
+                "price_minor": 1000,
+                "currency": "INR",
+            },
         },
     }
     status, body = client.post(
@@ -608,7 +617,12 @@ def test_api_uap_revoked_and_suspended_agents_fail_closed(
         },
         "payload": {
             "capability": "commerce.purchase",
-            "parameters": {"product_id": "prod_01", "variant_id": "var_01", "price_minor": 1000},
+            "parameters": {
+                "product_id": "prod_01",
+                "variant_id": "var_01",
+                "price_minor": 1000,
+                "currency": "INR",
+            },
         },
     }
     status, body = client.post(
@@ -637,7 +651,12 @@ def test_api_uap_expired_agent_fails_closed(
         },
         "payload": {
             "capability": "commerce.purchase",
-            "parameters": {"product_id": "prod_01", "variant_id": "var_01", "price_minor": 1000},
+            "parameters": {
+                "product_id": "prod_01",
+                "variant_id": "var_01",
+                "price_minor": 1000,
+                "currency": "INR",
+            },
         },
     }
     status, body = client.post(
@@ -669,6 +688,7 @@ def test_unregistered_and_foreign_agent_bypass_finding(
         "challenge_id": "chal_ghost_test",
         "resource_uri": "https://api.market.com/stream",
         "amount_minor": 1000,
+        "currency": "INR",
         "agent_id": "ghost_unregistered_agent",
         "principal_id": "user_01",
         "tenant_id": "tenant_01",
@@ -686,6 +706,7 @@ def test_unregistered_and_foreign_agent_bypass_finding(
         "challenge_id": "chal_foreign_test",
         "resource_uri": "https://api.market.com/stream",
         "amount_minor": 1000,
+        "currency": "INR",
         "agent_id": "agent_foreign",  # Exists only on tenant_02
         "principal_id": "user_01",
         "tenant_id": "tenant_01",
@@ -717,6 +738,7 @@ def test_api_x402_spending_ceiling_policy_rejection_fails_closed(
         "challenge_id": "chal_over_ceiling",
         "resource_uri": "https://api.market.com/expensive-enterprise-data",
         "amount_minor": 3000000,
+        "currency": "INR",
         "agent_id": "agent_01",
         "principal_id": "user_01",
         "tenant_id": "tenant_01",

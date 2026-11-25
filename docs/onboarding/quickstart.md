@@ -52,12 +52,10 @@ uv run agentpay serve
 Usage: agentpay serve [OPTIONS]
 
 Options:
-  --host TEXT         Bind host [default: 127.0.0.1]
-  --port INTEGER      Bind port [default: 8000]
-  --db TEXT           Database path or connection string [default: in-memory]
-  --webhook-secret    HMAC-SHA256 payment webhook secret
-  --with-web          Serve compiled web UI from apps/web/dist if present
-  --no-demo-data      Do not seed baseline demo entities (starts empty)
+  --host TEXT         Host interface [default: 127.0.0.1]
+  --port INTEGER      Port [default: 8000]
+  --with-web          Serve pre-built web dashboard SPA from apps/web/dist
+  --db TEXT           Optional database URL (defaults to AGENTPAY_DATABASE_URL / in-memory in local)
 ```
 
 In another terminal, check server health:
@@ -67,11 +65,20 @@ uv run agentpay health --url http://127.0.0.1:8000
 ```
 Output:
 ```text
-[OK] AgentPay is healthy: status=healthy, version=0.1.0, timestamp=2026-10-11T...
+[+] AgentPay is healthy (HTTP 200)
+{
+  "status": "healthy",
+  "emergency_paused": false,
+  "version": "1.0.0-mvp",
+  "environment": "local",
+  "payment_provider": "mock",
+  "decision_engine": "mock"
+}
 ```
 
-You can also inspect live Prometheus metrics and OpenAPI specifications:
-- **Metrics**: `http://127.0.0.1:8000/api/v1/metrics`
+You can also inspect live readiness, Prometheus metrics (requires operator bearer token by default), and OpenAPI specifications:
+- **Readiness Probe**: `http://127.0.0.1:8000/api/v1/ready`
+- **Metrics (Authenticated)**: `http://127.0.0.1:8000/api/v1/metrics`
 - **OpenAPI Schema**: `http://127.0.0.1:8000/openapi.json`
 
 ---
@@ -98,7 +105,7 @@ The pre-seeded demo environment comes with:
 ### Option A: Using the Python Developer SDK
 
 ```python
-from agentpay import AgentPay
+from agentpay_sdk import AgentPay
 
 # Initialize client pointing to your live server
 client = AgentPay(
@@ -183,40 +190,48 @@ When an agent attempts a transaction that exceeds its autonomous policy limit (o
    }
    ```
 
-2. **Approve via Control Plane (Admin Persona)**:
-   A designated human approver can review the cryptographically bound context and approve:
+2. **Approve & Execute via Control Plane (Admin Persona)**:
+   A designated human approver can review the cryptographically bound 9-field context, approve (or grant), and execute the single-use approval token:
    ```powershell
    curl -X POST http://127.0.0.1:8000/api/v1/approvals/<APPROVAL_ID>/approve `
      -H "Authorization: Bearer test_bearer_admin_token" `
+     -H "X-Tenant-ID: tenant_01" `
      -H "Content-Type: application/json" `
      -d '{
-       "tenant_id": "tenant_01",
+       "approver_id": "user_admin_01",
        "reason": "Approved high-priority hardware requisition"
      }'
+
+   curl -X POST http://127.0.0.1:8000/api/v1/approvals/<APPROVAL_ID>/execute `
+     -H "Authorization: Bearer test_bearer_agent_token" `
+     -H "X-Tenant-ID: tenant_01" `
+     -H "Idempotency-Key: idem_exec_01" `
+     -H "Content-Type: application/json" `
+     -d '{}'
    ```
 
 ---
 
 ## 7. Emergency Operations: The Kill Switch
 
-AgentPay includes an in-process and persistent Emergency Kill Switch. When triggered, all mutating operations across the platform **immediately reject with HTTP 503 (`EMERGENCY_PAUSE_ACTIVE`)**, while read-only auditing and diagnostics remain accessible.
+AgentPay includes a shared DB-backed Emergency Kill Switch (`SqlAlchemyEmergencyPauseRepository`). When triggered, all mutating operations across the platform **immediately reject with HTTP 503 (`EMERGENCY_PAUSE_ACTIVE`)**, while read-only auditing and diagnostics remain accessible.
 
 ```powershell
 # Activate Emergency Pause
 curl -X POST http://127.0.0.1:8000/api/v1/emergency/pause `
   -H "Authorization: Bearer test_bearer_admin_token" `
   -H "Content-Type: application/json" `
-  -d '{"reason": "Investigating upstream anomaly"}'
+  -d '{"operator_id": "admin_01", "reason": "Investigating upstream anomaly"}'
 
 # Test a purchase during pause (fails immediately with 503)
 # HTTP/1.1 503 Service Unavailable
-# {"code": "EMERGENCY_PAUSE_ACTIVE", "message": "Emergency pause active: Investigating upstream anomaly"}
+# {"error": {"code": "EMERGENCY_PAUSE_ACTIVE", "message": "..."}}
 
 # Resume Normal Operations
 curl -X POST http://127.0.0.1:8000/api/v1/emergency/resume `
   -H "Authorization: Bearer test_bearer_admin_token" `
   -H "Content-Type: application/json" `
-  -d '{"reason": "Investigation complete, all green"}'
+  -d '{"operator_id": "admin_01", "reason": "Investigation complete, all green"}'
 ```
 
 ---
@@ -226,23 +241,25 @@ curl -X POST http://127.0.0.1:8000/api/v1/emergency/resume `
 AgentPay maintains a zero-tolerance policy for test failures, lint errors, or type regressions. To run the full verification battery:
 
 ```powershell
-uv run ruff format --check .       # Code style (219 files clean)
+uv run ruff format --check .       # Code style (393 files clean)
 uv run ruff check .                # Lint rules (clean)
-uv run mypy                        # Strict static type checking (0 errors across 200 files)
-uv run pytest                      # 972 passed, 3 opt-in credential tests skipped
-node --test tests/web.test.mjs     # 6 Control Center web tests (ARIA §121 & live client)
+uv run ruff check --select S .     # Bandit security rules (clean)
+uv run mypy                        # Strict static type checking (0 errors across 374 files)
+uv run pytest                      # 1417 passed, 8 opt-in skips (live / PG / contract)
+node --test tests/web.test.mjs     # 9 Control Center web tests (ARIA §121, CSP & live client)
 ```
 
 ### Auxiliary Verification Tools
 
 ```powershell
-# Verify CycloneDX 1.5 Software Bill of Materials & SLSA 1.2 build provenance
+# Verify CycloneDX 1.7 Software Bill of Materials (59 components) & SLSA 1.2 build provenance
 uv run python scripts/generate_sbom.py --verify
 
 # Audit Ledger cryptographic SHA-256 chain verification tool
 uv run python scripts/verify_audit_chain.py --help
 
-# Section 177 Adversarial stress harnesses
+# Live TCP socket E2E suite (27/27 passed) & Section 177 Adversarial stress harnesses (17/17)
+uv run python scripts/test_api_live.py
 uv run python tests/adversarial/stress_test_protocols.py
 uv run python tests/adversarial/stress_test_webhooks.py
 uv run python tests/adversarial/stress_test_concurrency.py

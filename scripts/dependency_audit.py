@@ -46,9 +46,19 @@ def main() -> int:
         _fail("'uv' not found on PATH; cannot export locked dependencies.")
         return 1
 
-    _info("Exporting locked runtime dependencies from uv.lock ...")
+    _info("Exporting locked runtime and optional dependencies from uv.lock ...")
     export = _run(
-        [uv, "export", "--frozen", "--no-dev", "--no-emit-project", "--format", "requirements-txt"]
+        [
+            uv,
+            "export",
+            "--frozen",
+            "--no-dev",
+            "--no-emit-project",
+            "--extra",
+            "otel",
+            "--format",
+            "requirements-txt",
+        ]
     )
     if export.returncode != 0:
         _fail(f"'uv export' exited {export.returncode}: {export.stderr.strip()}")

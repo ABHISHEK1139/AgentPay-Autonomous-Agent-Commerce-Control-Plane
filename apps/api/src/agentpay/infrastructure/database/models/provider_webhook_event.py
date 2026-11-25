@@ -4,7 +4,7 @@ from __future__ import annotations
 
 from datetime import UTC, datetime
 
-from sqlalchemy import DateTime, Index, Integer, String, UniqueConstraint
+from sqlalchemy import DateTime, Index, Integer, SmallInteger, String, UniqueConstraint
 from sqlalchemy.orm import Mapped, mapped_column
 
 from agentpay.domain.payments import ProviderWebhookEvent, WebhookEventStatus
@@ -41,6 +41,10 @@ class ProviderWebhookEventModel(Base):
     entity_reference: Mapped[str | None] = mapped_column(String(128), nullable=True)
     payload_hash: Mapped[str | None] = mapped_column(String(64), nullable=True)
     trace_id: Mapped[str | None] = mapped_column(String(64), nullable=True)
+    delivery_id: Mapped[str | None] = mapped_column(String(255), nullable=True)
+    replay_identity_version: Mapped[int] = mapped_column(
+        SmallInteger, default=1, server_default="1", nullable=False
+    )
     updated_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True),
         default=lambda: datetime.now(UTC),
@@ -87,6 +91,8 @@ class ProviderWebhookEventModel(Base):
             payload_hash=self.payload_hash,
             trace_id=self.trace_id,
             updated_at=updated_at,
+            delivery_id=self.delivery_id,
+            replay_identity_version=self.replay_identity_version,
         )
 
     @classmethod
@@ -106,4 +112,6 @@ class ProviderWebhookEventModel(Base):
             payload_hash=event.payload_hash,
             trace_id=event.trace_id,
             updated_at=event.updated_at,
+            delivery_id=event.delivery_id,
+            replay_identity_version=event.replay_identity_version,
         )

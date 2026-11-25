@@ -1,5 +1,12 @@
 """Milestone 8 Empirical Stress Harness: Razorpay Sandbox Integration & SAGA Reconciliation.
 
+Updated for G1 security contracts (F-02, F-03, ADR-0008):
+- Razorpay webhook payloads carry fresh ``created_at`` epoch timestamps; replay key is
+  derived from ``{event}:{entity_id}:{created_at}`` with ``X-Razorpay-Event-Id`` stored as
+  ``delivery_id`` (F-02).
+- Replay of an already-processed webhook returns HTTP 200 ``DUPLICATE`` with
+  ``previous_status == "PROCESSED"`` (ADR-0008).
+
 Validates invariants AP-004 and AP-017 (§39, §41, §42, §43, §44, §61):
 1. Probe 1 (End-to-End Sandbox Transaction & Provider Mapping):
    - Real RazorpaySandboxProvider executes order creation.
@@ -12,7 +19,7 @@ Validates invariants AP-004 and AP-017 (§39, §41, §42, §43, §44, §61):
    - Order transitions cleanly to CONFIRMED.
 4. Probe 4 (Restart Resilience & Durable Deduplication - AP-003):
    - App restart on persistent SQLite DB retains mapping and event record.
-   - Replayed webhook is blocked with 409 WEBHOOK_REPLAY_DETECTED.
+   - Replayed webhook is deduplicated as 200 DUPLICATE (previous_status=PROCESSED).
    - Proves zero double confirmation, zero double capture.
 5. Probe 5 (SAGA Rollback on Decline - AP-017):
    - Provider payment decline triggers automatic SAGA inventory compensation.
@@ -24,6 +31,7 @@ from __future__ import annotations
 import json
 import sys
 import tempfile
+import time
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
@@ -276,6 +284,7 @@ def run_probe_3_webhook_ingestion_and_order_confirmation() -> bool:
         client = ApiTestClient(app)
 
         # Deliver signed Razorpay webhook
+        ts_now = int(time.time())
         webhook_payload = {
             "entity": "event",
             "account_id": "acc_rzp_test_01",
@@ -292,7 +301,7 @@ def run_probe_3_webhook_ingestion_and_order_confirmation() -> bool:
                     }
                 }
             },
-            "created_at": 1700000000,
+            "created_at": ts_now,
         }
 
         status, body = client.post_razorpay_webhook(
@@ -309,14 +318,15 @@ def run_probe_3_webhook_ingestion_and_order_confirmation() -> bool:
         assert order_after is not None
         assert order_after.status == OrderStatus.CONFIRMED
 
-        # Verify durable event claimed and processed
+        # Verify durable event claimed and processed (replay key uses signed event:entity_id:created_at, F-02)
         evt_record = webhook_repo.find_by_provider_event(
             provider="razorpay",
-            event_id="evt_rzp_unique_001",
+            event_id=f"payment.captured:pay_m8_probe3:{ts_now}",
             provider_account_id="acc_rzp_test_01",
         )
         assert evt_record is not None
         assert evt_record.status.value == "PROCESSED"
+        assert evt_record.delivery_id == "evt_rzp_unique_001"
     finally:
         if "engine" in locals():
             engine.dispose()
@@ -399,6 +409,7 @@ def run_probe_4_restart_resilience_and_replay_rejection() -> bool:
             "entity": "event",
             "account_id": "acc_rzp_test_01",
             "event": "payment.captured",
+            "created_at": int(time.time()),
             "payload": {
                 "payment": {
                     "entity": {
@@ -433,8 +444,9 @@ def run_probe_4_restart_resilience_and_replay_rejection() -> bool:
             secret=wh_secret,
             headers={"X-Razorpay-Event-Id": "evt_durable_replay_001"},
         )
-        assert s2 == 409
-        assert b2["error"]["code"] == "WEBHOOK_REPLAY_DETECTED"
+        assert s2 == 200
+        assert b2["status"] == "DUPLICATE"
+        assert b2["previous_status"] == "PROCESSED"
     finally:
         if "engine" in locals():
             engine.dispose()

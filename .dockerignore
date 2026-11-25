@@ -1,0 +1,14 @@
+.git
+.venv
+**/node_modules
+__pycache__
+*.py[cod]
+.pytest*
+.mypy_cache
+.ruff_cache
+.hypothesis
+.agents
+build
+dist
+*.db
+*.sqlite*

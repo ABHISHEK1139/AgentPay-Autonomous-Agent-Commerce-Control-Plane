@@ -441,6 +441,8 @@ class ProviderWebhookEvent:
     event_type: str | None = None
     payload_hash: str | None = None
     trace_id: str | None = None
+    delivery_id: str | None = None
+    replay_identity_version: int = 1
 
     def __post_init__(self) -> None:
         strings: tuple[tuple[str, object], ...] = (
@@ -504,6 +506,8 @@ class ProviderWebhookEvent:
             event_type=self.event_type,
             payload_hash=self.payload_hash,
             trace_id=self.trace_id,
+            delivery_id=self.delivery_id,
+            replay_identity_version=self.replay_identity_version,
         )
 
     def mark_processed(self, entity_reference: str | None = None) -> ProviderWebhookEvent:
@@ -525,6 +529,8 @@ class ProviderWebhookEvent:
             event_type=self.event_type,
             payload_hash=self.payload_hash,
             trace_id=self.trace_id,
+            delivery_id=self.delivery_id,
+            replay_identity_version=self.replay_identity_version,
         )
 
     def mark_failed(self, error_code: str) -> ProviderWebhookEvent:
@@ -546,6 +552,8 @@ class ProviderWebhookEvent:
             event_type=self.event_type,
             payload_hash=self.payload_hash,
             trace_id=self.trace_id,
+            delivery_id=self.delivery_id,
+            replay_identity_version=self.replay_identity_version,
         )
 
     def mark_quarantined(self, reason_code: str) -> ProviderWebhookEvent:
@@ -567,4 +575,6 @@ class ProviderWebhookEvent:
             event_type=self.event_type,
             payload_hash=self.payload_hash,
             trace_id=self.trace_id,
+            delivery_id=self.delivery_id,
+            replay_identity_version=self.replay_identity_version,
         )

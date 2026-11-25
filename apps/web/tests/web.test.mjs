@@ -171,13 +171,28 @@ test("Control Center Live API authenticated integration and fallbacks per §14, 
     if (String(url).endsWith("/api/v1/emergency/status")) {
       return {
         ok: true,
-        json: async () => ({ status: "healthy", paused: false, emergency_paused: false }),
+        json: async () => ({
+          status: "healthy",
+          paused: false,
+          emergency_paused: false,
+          metadata: { scope: "ALL" },
+        }),
       };
     }
     if (String(url).endsWith("/api/v1/emergency/pause")) {
       return {
         ok: true,
-        json: async () => ({ emergency_paused: true, status: "PAUSED" }),
+        json: async () => ({
+          emergency_paused: true,
+          paused: true,
+          status: "PAUSED",
+          metadata: {
+            paused_at: "2026-11-25T03:00:00Z",
+            operator_id: "op_test",
+            reason: "live threat containment",
+            scope: "TENANT:tenant_live_alpha",
+          },
+        }),
       };
     }
     if (String(url).endsWith("/api/v1/approvals")) {
@@ -187,10 +202,17 @@ test("Control Center Live API authenticated integration and fallbacks per §14, 
           approvals: [
             {
               approval_id: "appr_live_99",
+              tenant_id: "tenant_live_alpha",
+              agent_id: "ag_live_77",
+              principal_id: "usr_live_88",
               action_id: "act_live_99",
+              action_version: 2,
               status: "PENDING",
               amount_minor: 450000,
               currency: "INR",
+              merchant_id: "merch_live_01",
+              resource_id: "prod_live_01",
+              requested_at: "2026-11-25T02:55:00Z",
             },
           ],
         }),
@@ -234,12 +256,33 @@ test("Control Center Live API authenticated integration and fallbacks per §14, 
     // Probe emergency pause
     const pausedState = await service.triggerEmergencyPause("op_test", "live threat containment");
     assert.equal(pausedState.isPaused, true);
+    assert.equal(pausedState.pausedAt, "2026-11-25T03:00:00Z");
+    assert.equal(pausedState.pausedBy, "op_test");
+    assert.equal(pausedState.reason, "live threat containment");
     assert.equal(calls[1].url, "http://localhost:8000/api/v1/emergency/pause");
     assert.equal(calls[1].options.method, "POST");
 
-    // Probe approvals queue
+    // Probe approvals queue: all 11 ApprovalContextView fields populated without crash/NaN
     const approvals = await service.getApprovals();
-    assert.ok(approvals.length >= 1);
+    assert.equal(approvals.length, 1);
+    const liveItem = approvals[0];
+    assert.equal(liveItem.id, "appr_live_99");
+    assert.equal(liveItem.actionVersion, 2);
+    assert.equal(liveItem.who.agentId, "ag_live_77");
+    assert.equal(liveItem.who.principalId, "usr_live_88");
+    assert.notEqual(liveItem.who.principalId, "usr_buyer_42");
+    assert.notEqual(liveItem.who.agentId, "ag_procure_01");
+    assert.ok(Array.isArray(liveItem.risk.factors), "risk.factors must be defined as an array");
+    assert.ok(
+      typeof liveItem.howMuch.formatted === "string" &&
+        liveItem.howMuch.formatted.length > 0 &&
+        !liveItem.howMuch.formatted.includes("NaN"),
+      "howMuch.formatted must be a valid formatted currency string"
+    );
+    assert.equal(typeof liveItem.policy.singleActionLimitMinor, "number");
+    assert.equal(typeof liveItem.policy.currentDailySpentMinor, "number");
+    assert.equal(typeof liveItem.policy.dailyLimitMinor, "number");
+    assert.ok(liveItem.merchant.merchantId && liveItem.product.sku && liveItem.recommendation.rationale);
     assert.equal(calls[2].url, "http://localhost:8000/api/v1/approvals");
 
     // Probe metrics
@@ -476,76 +519,135 @@ test("Approval resolution grants then executes on live API and never fabricates 
   }
 });
 
-test("Frontend index.html has strict CSP and pinned SRI scripts per §54 and M10 Feature 44", async () => {
+test("Live emergency status parses metadata fields and live empty approvals queue stays empty", async () => {
+  const { ControlCenterApiService } = await import("../src/services/api.ts");
+  const service = new ControlCenterApiService();
+  const originalFetch = globalThis.fetch;
+  service.setDemoMode(false);
+  service.setBaseUrl("http://localhost:8000");
+  service.setAuthToken("tok_admin_live_123");
+  service.setTenantId("tenant_01");
+
+  globalThis.fetch = async (url) => {
+    if (String(url).endsWith("/api/v1/emergency/status")) {
+      return {
+        ok: true,
+        json: async () => ({
+          paused: true,
+          emergency_paused: true,
+          scopes: ["TENANT:tenant_01"],
+          metadata: {
+            paused_at: "2026-11-25T02:15:00Z",
+            operator_id: "usr_admin_01",
+            reason: "Anomaly containment",
+            scope: "TENANT:tenant_01",
+          },
+        }),
+      };
+    }
+    if (String(url).endsWith("/api/v1/approvals")) {
+      return {
+        ok: true,
+        json: async () => ({ approvals: [] }),
+      };
+    }
+    return { ok: false, status: 404, json: async () => ({}) };
+  };
+
+  try {
+    const status = await service.getEmergencyState();
+    assert.equal(status.isPaused, true);
+    assert.equal(status.pausedAt, "2026-11-25T02:15:00Z");
+    assert.equal(status.pausedBy, "usr_admin_01");
+    assert.equal(status.reason, "Anomaly containment");
+    assert.equal(status.scope, "TENANT");
+
+    const approvals = await service.getApprovals();
+    assert.deepEqual(
+      approvals,
+      [],
+      "Live 200 empty approvals queue must return [] rather than stale MOCK_APPROVAL_ITEMS"
+    );
+  } finally {
+    globalThis.fetch = originalFetch;
+  }
+});
+
+test("Frontend index.html, vite.config.ts, and built dist enforce strict CSP with locally bundled Tailwind CSS", async () => {
   const fs = await import("node:fs");
   const path = await import("node:path");
   const url = await import("node:url");
 
   const __dirname = path.dirname(url.fileURLToPath(import.meta.url));
-  const indexPath = path.resolve(__dirname, "../index.html");
+  const webRoot = path.resolve(__dirname, "..");
+  const indexPath = path.join(webRoot, "index.html");
   const indexHtml = fs.readFileSync(indexPath, "utf-8");
 
-  // 1. Assert Content-Security-Policy meta tag exists
+  // 1. Assert strict Content-Security-Policy meta tag without unsafe-inline or CDN
   assert.ok(
     indexHtml.includes('http-equiv="Content-Security-Policy"'),
     "index.html must define Content-Security-Policy meta tag"
   );
-  assert.ok(
-    indexHtml.includes("default-src 'self'"),
-    "CSP must define default-src 'self'"
-  );
-  assert.ok(
-    indexHtml.includes("object-src 'none'"),
-    "CSP must disallow plugins via object-src 'none'"
-  );
+  assert.ok(indexHtml.includes("default-src 'self'"), "CSP must define default-src 'self'");
+  assert.ok(indexHtml.includes("script-src 'self'"), "CSP must enforce script-src 'self'");
+  assert.ok(indexHtml.includes("style-src 'self'"), "CSP must enforce style-src 'self'");
+  assert.ok(indexHtml.includes("object-src 'none'"), "CSP must disallow plugins via object-src 'none'");
+  assert.ok(!indexHtml.includes("'unsafe-inline'"), "index.html CSP must not allow 'unsafe-inline'");
+  assert.ok(!indexHtml.includes("cdn.tailwindcss.com"), "index.html must not reference Tailwind CDN");
 
-  // 2. Extract all <script> tags with src attribute
-  const scriptSrcRegex = /<script\s+[^>]*src=["']([^"']+)["'][^>]*>/gi;
+  // 2. Assert zero external http(s) scripts and zero inline <script> blocks in index.html
+  const scriptSrcRegex = /<script\b[^>]*\bsrc=["']([^"']+)["'][^>]*>/gi;
   let match;
-  const externalScripts = [];
   while ((match = scriptSrcRegex.exec(indexHtml)) !== null) {
-    const fullTag = match[0];
-    const src = match[1];
-    if (src.startsWith("http://") || src.startsWith("https://")) {
-      externalScripts.push({ tag: fullTag, src });
-    }
-  }
-
-  // 3. Ensure any external scripts are pinned and have valid Subresource Integrity (SRI)
-  assert.ok(externalScripts.length > 0, "Expected at least one external script (Tailwind CDN)");
-  for (const item of externalScripts) {
-    assert.match(
-      item.src,
-      /\/\d+\.\d+\.\d+/,
-      `External script ${item.src} must be version-pinned`
-    );
-    assert.match(
-      item.tag,
-      /integrity=["']sha(256|384|512)-[A-Za-z0-9+/=]+["']/,
-      `External script ${item.src} must have valid Subresource Integrity (SRI)`
-    );
-    assert.match(
-      item.tag,
-      /crossorigin=["']anonymous["']/,
-      `External script ${item.src} must have crossorigin="anonymous"`
+    assert.ok(
+      !match[1].startsWith("http://") && !match[1].startsWith("https://"),
+      `index.html must not load external script ${match[1]}`
     );
   }
+  const inlineScriptRegex = /<script(?![^>]*\bsrc=)[^>]*>[\s\S]*?<\/script>/gi;
+  assert.equal(
+    inlineScriptRegex.test(indexHtml),
+    false,
+    "index.html must not contain inline <script> blocks"
+  );
 
-  // 4. Verify vite.config.ts has security headers configured
-  const viteConfigPath = path.resolve(__dirname, "../vite.config.ts");
-  const viteConfig = fs.readFileSync(viteConfigPath, "utf-8");
+  // 3. Verify vite.config.ts has strict CSP and security headers configured
+  const viteConfig = fs.readFileSync(path.join(webRoot, "vite.config.ts"), "utf-8");
+  assert.ok(viteConfig.includes("X-Content-Type-Options"), "vite.config.ts must configure X-Content-Type-Options");
+  assert.ok(viteConfig.includes("X-Frame-Options"), "vite.config.ts must configure X-Frame-Options");
+  assert.ok(viteConfig.includes("Content-Security-Policy"), "vite.config.ts must configure Content-Security-Policy");
+  assert.ok(!viteConfig.includes("'unsafe-inline'"), "vite.config.ts CSP must not allow 'unsafe-inline'");
+  assert.ok(!viteConfig.includes("cdn.tailwindcss.com"), "vite.config.ts CSP must not allow cdn.tailwindcss.com");
+
+  // 4. Verify built dist/index.html and compiled dist/assets/*.css (no raw @tailwind directives)
+  const distIndexPath = path.join(webRoot, "dist", "index.html");
+  const distAssetsDir = path.join(webRoot, "dist", "assets");
+  assert.ok(fs.existsSync(distIndexPath), "apps/web/dist/index.html must exist");
+  const distHtml = fs.readFileSync(distIndexPath, "utf-8");
+  assert.ok(!distHtml.includes("cdn.tailwindcss.com"), "dist/index.html must not include Tailwind CDN");
+  assert.ok(!distHtml.includes("'unsafe-inline'"), "dist/index.html must not allow 'unsafe-inline'");
+  assert.equal(inlineScriptRegex.test(distHtml), false, "dist/index.html must have zero inline scripts");
+
+  const cssFiles = fs.readdirSync(distAssetsDir).filter((f) => f.endsWith(".css"));
+  assert.ok(cssFiles.length > 0, "apps/web/dist/assets must contain compiled CSS");
+  const compiledCss = fs.readFileSync(path.join(distAssetsDir, cssFiles[0]), "utf-8");
+  assert.ok(!compiledCss.includes("@tailwind "), "Built CSS must not contain unprocessed @tailwind directives");
   assert.ok(
-    viteConfig.includes("X-Content-Type-Options"),
-    "vite.config.ts must configure X-Content-Type-Options"
+    compiledCss.includes(".bg-slate-100") && compiledCss.includes("--tw-"),
+    "Built CSS must contain compiled Tailwind rules"
   );
-  assert.ok(
-    viteConfig.includes("X-Frame-Options"),
-    "vite.config.ts must configure X-Frame-Options"
+
+  // 5. Verify MerchantArea protocol badges match current specs
+  const merchantArea = fs.readFileSync(
+    path.join(webRoot, "src/features/dashboard/MerchantArea.tsx"),
+    "utf-8"
   );
-  assert.ok(
-    viteConfig.includes("Content-Security-Policy"),
-    "vite.config.ts must configure Content-Security-Policy"
-  );
+  for (const expectedBadge of ["ACP 2026-04-17", "AP2 v0.2", "x402 v2", "UAP (experimental)"]) {
+    assert.ok(
+      merchantArea.includes(expectedBadge),
+      `MerchantArea.tsx must display updated protocol badge '${expectedBadge}'`
+    );
+  }
 });
 
 

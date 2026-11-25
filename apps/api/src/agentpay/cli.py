@@ -12,6 +12,7 @@ from __future__ import annotations
 
 import argparse
 import json
+import os
 import signal
 import sys
 import time
@@ -150,8 +151,11 @@ def _handle_migrate(args: argparse.Namespace) -> int:
             return 1
 
         cfg = Config(str(ini_path))
-        if args.db_url:
-            cfg.set_main_option("sqlalchemy.url", args.db_url)
+        db_url = (
+            args.db_url or os.environ.get("AGENTPAY_DATABASE_URL") or os.environ.get("DATABASE_URL")
+        )
+        if db_url:
+            cfg.set_main_option("sqlalchemy.url", db_url)
 
         print(f"[*] Running database migrations against {ini_path}...")
         command.upgrade(cfg, "head")

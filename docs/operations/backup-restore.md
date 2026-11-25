@@ -175,8 +175,7 @@ PHASE 5: Operational Resumption (Health Checks + Unpause)
 ```
 
 ### Phase 1: Environment Freeze
-1. Immediately engage the emergency kill switch on the target deployment (in-process pause; there
-   is no multi-instance propagation):
+1. Immediately engage the DB-backed emergency kill switch (`emergency_pause_records`, `ADR-0011`, propagating across all serving replicas):
    ```bash
    curl -X POST "http://localhost:8000/api/v1/emergency/pause" \
      -H "X-Operator-ID: dr_operator_01" \
@@ -209,8 +208,7 @@ PHASE 5: Operational Resumption (Health Checks + Unpause)
 1. Initialize the `PaymentReconciler` service
    (`agentpay.application.services.reconciliation_service`) with the provider and the payment
    repository. It performs read-only provider queries for UNKNOWN attempts — never a re-charge.
-2. Query the mock provider for every locally UNKNOWN attempt created within the disaster window
-   (no live gateway is integrated, so reconciliation runs against the mock provider):
+2. Query the configured sandbox/test-mode/mock provider (`RazorpaySandboxProvider`, `StripeTestModeProvider`, or `MockPaymentProvider`; live-money execution remains disabled per §151) for every locally UNKNOWN attempt created within the disaster window:
    ```python
    reconciler = PaymentReconciler(payment_provider=payment_provider, payment_repo=payment_repo)
    for attempt_id in indeterminate_attempt_ids:
@@ -244,14 +242,17 @@ PHASE 5: Operational Resumption (Health Checks + Unpause)
 
 ---
 
-## 5. Disaster Recovery Game-Day Drills
+## 5. Disaster Recovery Drills & Verification (`scripts/restore_drill.py`)
 
-> **Status: planned, never executed.** There is no production topology, no standby cluster, and no
-> WORM replica — the scenarios below are success criteria for future drills, not records of drills
-> that happened. Do not cite this section as evidence of tested recovery.
+> **Local Automated Drill vs Production Game-Days**: Automated local SQLite schema + audit-chain restore drills (`uv run python scripts/restore_drill.py --engine sqlite`) and local Docker PostgreSQL container backup/restore checks are implemented and verified. Production multi-region cloud standby clusters and WORM object-lock replicas are **planned (not yet deployed or executed)** (`ESC-01`); do not cite Section 5.1 as evidence of production WORM failover drills.
 
-Once a production topology exists, the platform team will conduct scheduled disaster simulations
-against the criteria below.
+Execute the repeatable local restore & audit-chain verification drill at any time:
+
+```powershell
+uv run python scripts/restore_drill.py --engine sqlite --export-audit-path build/drill_audit.jsonl
+```
+
+Once a production topology exists, the platform team will conduct scheduled disaster simulations against the criteria below.
 
 ### 5.1 Drill Schedule & Scenarios
 

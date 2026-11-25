@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import json
 import urllib.error
+import urllib.parse
 import urllib.request
 import uuid
 from typing import TYPE_CHECKING, Any
@@ -86,17 +87,26 @@ class CatalogClient:
     def __init__(self, client: AgentPay) -> None:
         self._client = client
 
-    def list_products(self) -> dict[str, Any]:
-        """List products available in the tenant catalog."""
+    def list_products(self, query: str | None = None) -> dict[str, Any]:
+        """List products available in the tenant catalog, optionally filtered by query."""
+        if query is not None and query.strip():
+            qs = urllib.parse.urlencode({"q": query.strip()})
+            return self._client._get(f"/agent/catalog?{qs}")
         return self._client._get("/agent/catalog")
+
+    def search_products(self, query: str) -> dict[str, Any]:
+        """Search products in the tenant catalog using a query string."""
+        return self.list_products(query=query)
 
     def get_product(self, product_id: str) -> dict[str, Any]:
         """Get full details and specifications for a product."""
-        return self._client._get(f"/agent/products/{product_id}")
+        encoded = urllib.parse.quote(product_id, safe="")
+        return self._client._get(f"/agent/products/{encoded}")
 
     def get_inventory(self, variant_id: str) -> dict[str, Any]:
         """Get live inventory stock for a product variant."""
-        return self._client._get(f"/agent/products/{variant_id}/inventory")
+        encoded = urllib.parse.quote(variant_id, safe="")
+        return self._client._get(f"/agent/products/{encoded}/inventory")
 
 
 class ApprovalsClient:
@@ -115,13 +125,20 @@ class ApprovalsClient:
 
     def grant(self, approval_id: str, approver_id: str) -> dict[str, Any]:
         """Grant approval for a pending action."""
+        encoded = urllib.parse.quote(approval_id, safe="")
         payload = {"approver_id": approver_id}
-        return self._client._post(f"/api/v1/approvals/{approval_id}/grant", payload)
+        return self._client._post(f"/api/v1/approvals/{encoded}/grant", payload)
 
     def reject(self, approval_id: str, approver_id: str, reason: str = "") -> dict[str, Any]:
         """Reject a pending approval."""
+        encoded = urllib.parse.quote(approval_id, safe="")
         payload = {"approver_id": approver_id, "reason": reason}
-        return self._client._post(f"/api/v1/approvals/{approval_id}/reject", payload)
+        return self._client._post(f"/api/v1/approvals/{encoded}/reject", payload)
+
+    def execute(self, approval_id: str, payload: dict[str, Any] | None = None) -> dict[str, Any]:
+        """Execute an approved action bound to approval_id (§20, §66)."""
+        encoded = urllib.parse.quote(approval_id, safe="")
+        return self._client._post(f"/api/v1/approvals/{encoded}/execute", payload or {})
 
 
 class EmergencyClient:
@@ -168,12 +185,14 @@ class AgentPay:
         tenant_id: str = "tenant_01",
         base_url: str = "http://localhost:8000",
         app: AgentPayApiApp | None = None,
+        timeout: float = 30.0,
     ) -> None:
         self.api_key = api_key
         self.bearer_token = bearer_token
         self.tenant_id = tenant_id
         self.base_url = base_url.rstrip("/")
         self._app = app
+        self.timeout = max(0.1, float(timeout))
 
         self.actions = ActionsClient(self)
         self.catalog = CatalogClient(self)
@@ -211,6 +230,29 @@ class AgentPay:
             details=details,
         )
 
+    def _parse_http_error(self, err: urllib.error.HTTPError) -> dict[str, Any]:
+        raw_err = err.read() if getattr(err, "fp", None) is not None else b""
+        try:
+            parsed = json.loads(raw_err.decode("utf-8")) if raw_err else {}
+            if isinstance(parsed, dict) and "error" in parsed:
+                return parsed
+            if isinstance(parsed, dict) and parsed:
+                return {
+                    "error": {
+                        "code": str(parsed.get("code", "HTTP_ERROR")),
+                        "message": str(parsed.get("message", str(parsed))),
+                    }
+                }
+        except (json.JSONDecodeError, UnicodeDecodeError, ValueError):
+            pass
+        text = raw_err.decode("utf-8", errors="replace").strip() if raw_err else ""
+        return {
+            "error": {
+                "code": "HTTP_ERROR",
+                "message": text or str(err.reason or f"HTTP {err.code}"),
+            }
+        }
+
     def _get(self, path: str) -> dict[str, Any]:
         headers = self._build_headers()
         if self._app is not None:
@@ -218,14 +260,14 @@ class AgentPay:
             return self._handle_response(status, body)
 
         url = f"{self.base_url}{path}"
-        req = urllib.request.Request(url, headers=headers, method="GET")
+        req = urllib.request.Request(url, headers=headers, method="GET")  # noqa: S310
         try:
-            with urllib.request.urlopen(req) as resp:
+            with urllib.request.urlopen(req, timeout=self.timeout) as resp:  # noqa: S310
                 status_code = resp.status
                 body = json.loads(resp.read().decode("utf-8"))
                 return self._handle_response(status_code, body)
         except urllib.error.HTTPError as err:
-            err_body = json.loads(err.read().decode("utf-8"))
+            err_body = self._parse_http_error(err)
             return self._handle_response(err.code, err_body)
 
     def _post(self, path: str, payload: dict[str, Any]) -> dict[str, Any]:
@@ -236,12 +278,12 @@ class AgentPay:
 
         url = f"{self.base_url}{path}"
         data_bytes = json.dumps(payload).encode("utf-8")
-        req = urllib.request.Request(url, data=data_bytes, headers=headers, method="POST")
+        req = urllib.request.Request(url, data=data_bytes, headers=headers, method="POST")  # noqa: S310
         try:
-            with urllib.request.urlopen(req) as resp:
+            with urllib.request.urlopen(req, timeout=self.timeout) as resp:  # noqa: S310
                 status_code = resp.status
                 body = json.loads(resp.read().decode("utf-8"))
                 return self._handle_response(status_code, body)
         except urllib.error.HTTPError as err:
-            err_body = json.loads(err.read().decode("utf-8"))
+            err_body = self._parse_http_error(err)
             return self._handle_response(err.code, err_body)

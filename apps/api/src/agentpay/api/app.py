@@ -17,15 +17,21 @@ import json
 import logging
 import math
 import os
-import threading
+import secrets
 import time
 import uuid
-from collections.abc import Callable, Coroutine
+from collections.abc import Callable, Coroutine, Mapping, Sequence
 from contextvars import ContextVar
 from datetime import UTC, datetime
 from typing import Any
 from urllib.parse import parse_qs
 
+import jwt
+
+from agentpay.adapters.in_memory.acp_session_repository import (
+    InMemoryAcpCheckoutSessionRepository,
+)
+from agentpay.adapters.in_memory.commerce_repository import InMemoryCartRepository
 from agentpay.adapters.in_memory.emergency_pause_store import (
     InMemoryEmergencyPauseStore,
 )
@@ -42,17 +48,36 @@ from agentpay.adapters.protocols import (
     AcpAdapter,
     Ap2Adapter,
     MalformedPayloadError,
+    MandateVerificationError,
+    MissingCurrencyError,
     ProtocolError,
     UapAdapter,
     UnsupportedActionError,
+    UnsupportedPaymentAssetError,
     UnsupportedProtocolVersionError,
     X402Adapter,
 )
+from agentpay.adapters.protocols.acp_checkout_sessions import (
+    SUPPORTED_ACP_API_VERSIONS,
+    AcpCheckoutSessionService,
+    AcpSessionError,
+    AcpSessionNotFoundError,
+    AcpSessionStateError,
+    to_acp_session_payload,
+)
+from agentpay.adapters.protocols.ap2_mandates import Ap2MandateVerifier
+from agentpay.adapters.webhooks.generic_verifier import GenericWebhookVerifier
+from agentpay.adapters.webhooks.razorpay_verifier import RazorpayWebhookVerifier
+from agentpay.adapters.webhooks.stripe_verifier import StripeWebhookVerifier
+from agentpay.api.openapi.builder import get_openapi_spec
+from agentpay.api.routes import ROUTES, RouteMatchStatus
 from agentpay.api.schemas import (
     ActionSubmissionRequest,
     ApiErrorDetail,
     ApiErrorResponse,
 )
+from agentpay.api.serving import AsgiServingApp
+from agentpay.application.ports.acp_session_port import AcpCheckoutSessionRepository
 from agentpay.application.ports.emergency_pause_port import EmergencyPauseStore
 from agentpay.application.ports.identity_port import CredentialRepository
 from agentpay.application.ports.payment_port import (
@@ -62,25 +87,40 @@ from agentpay.application.ports.payment_port import (
     RefundRepository,
 )
 from agentpay.application.ports.rate_limit_port import RateLimiter
+from agentpay.application.ports.readiness_port import ReadinessChecker
+from agentpay.application.ports.secret_port import SecretProvider
+from agentpay.application.ports.token_port import (
+    TokenRejected,
+    TokenValidator,
+    ValidatedPrincipal,
+)
+from agentpay.application.ports.webhook_port import WebhookRejected
 from agentpay.application.services.abuse_detector import AbuseDetector
+from agentpay.application.services.readiness_service import ReadinessService
 from agentpay.application.services.reconciliation_service import PaymentReconciler
+from agentpay.application.services.webhook_ingestion import WebhookIngestionService
+from agentpay.application.services.webhook_tenant_resolver import WebhookTenantResolver
 from agentpay.application.use_cases.purchase_flow import (
     PurchaseExecutionResult,
     PurchaseOrchestrator,
 )
-from agentpay.config.config import AppConfig
+from agentpay.config.config import AppConfig, ConfigValidationError, Environment
 from agentpay.domain.action_request import (
     ActionRequest,
+    ActionStatus,
     AuthorizationMode,
     Intent,
     ResourceRef,
 )
 from agentpay.domain.approval import Approval, ApprovalAlreadyConsumedError
+from agentpay.domain.currencies import CurrencyRegistry
 from agentpay.domain.errors import (
     ApprovalAuthorizationError,
     ApprovalBindingMismatchError,
     ApprovalConcurrencyError,
+    CheckoutInProgressError,
     CrossTenantAccessError,
+    DependencyUnavailableError,
     DomainError,
     IdempotencyConflictError,
     InsufficientInventoryError,
@@ -91,15 +131,29 @@ from agentpay.domain.errors import (
     UnknownToolError,
 )
 from agentpay.domain.identity import (
+    AgentStatus,
     Credential,
     CredentialStatus,
     CredentialType,
     UserRole,
 )
 from agentpay.domain.money import Money
-from agentpay.domain.payments import (
-    IdempotencyRecord,
+from agentpay.domain.payments import IdempotencyRecord
+from agentpay.infrastructure.caching.bounded_recent_keys import BoundedRecentKeys
+from agentpay.infrastructure.database.repositories.rate_limit_repository import (
+    build_tenant_rate_limit_key,
 )
+from agentpay.infrastructure.observability.json_log_formatter import (
+    bound_log_context,
+    set_log_action_id,
+    set_log_order_id,
+    set_log_payment_id,
+)
+from agentpay.infrastructure.observability.trace_context import (
+    generate_trace_id,
+    parse_traceparent,
+)
+from agentpay.security.client_ip import ClientIpResolver
 
 Scope = dict[str, Any]
 Receive = Callable[[], Coroutine[Any, Any, dict[str, Any]]]
@@ -160,9 +214,11 @@ class AgentPayApiApp:
         read_agent_refill_rate: float = 20.0,
         read_tenant_capacity: int = 500,
         read_tenant_refill_rate: float = 100.0,
-        webhook_secret: str | None = "whsec_test_secret_32bytes_minimum_length",
+        webhook_secret: str | None = None,
         razorpay_webhook_secret: str | None = None,
         stripe_webhook_secret: str | None = None,
+        x402_signing_secret: str | None = None,
+        client_ip_resolver: ClientIpResolver | None = None,
         reconciler: PaymentReconciler | None = None,
         idempotency_store: IdempotencyStore | None = None,
         provider_mapping_repo: ProviderTransactionMappingRepository | None = None,
@@ -173,9 +229,31 @@ class AgentPayApiApp:
         emergency_pause_store: EmergencyPauseStore | None = None,
         abuse_detector: AbuseDetector | None = None,
         session_factory: Any | None = None,
+        token_validator: TokenValidator | None = None,
+        readiness_service: ReadinessChecker | None = None,
+        acp_session_repo: AcpCheckoutSessionRepository | None = None,
+        secret_provider: SecretProvider | None = None,
+        ap2_trust_anchors: Mapping[str, Sequence[Any]] | None = None,
     ) -> None:
+        self.secret_provider: SecretProvider | None = secret_provider
+        self._ap2_trust_anchors: dict[str, tuple[Any, ...]] = {
+            str(k): tuple(v) for k, v in (ap2_trust_anchors or {}).items()
+        }
         self.session_factory: Any | None = session_factory
         self.config: AppConfig | None = config
+        self.token_validator: TokenValidator | None = token_validator
+        self.readiness_service: ReadinessChecker = (
+            readiness_service
+            if readiness_service is not None
+            else ReadinessService(
+                session_factory=self.session_factory,
+                rate_limiter=rate_limiter,
+                config=self.config,
+            )
+        )
+        self._agent_status_cache: dict[
+            tuple[str, str], tuple[AgentStatus, float, tuple[str, ...], str | None]
+        ] = {}
         self.emergency_pause_store: EmergencyPauseStore = (
             emergency_pause_store
             if emergency_pause_store is not None
@@ -188,6 +266,7 @@ class AgentPayApiApp:
         self.rate_limiter: RateLimiter = (
             rate_limiter if rate_limiter is not None else InMemoryRateLimiter()
         )
+        self._fallback_rate_limiter: RateLimiter = InMemoryRateLimiter()
         self._mutating_agent_capacity = mutating_agent_capacity
         self._mutating_agent_refill_rate = mutating_agent_refill_rate
         self._mutating_tenant_capacity = mutating_tenant_capacity
@@ -274,29 +353,67 @@ class AgentPayApiApp:
         self.provider_mapping_repo = mapping_repo
         self.razorpay_webhook_secret: str | None = (
             razorpay_webhook_secret
-            or os.environ.get("RAZORPAY_WEBHOOK_SECRET")
-            or os.environ.get("AGENTPAY_WEBHOOK_SECRET")
+            or (config.razorpay_webhook_secret if config else None)
             or getattr(getattr(self.reconciler, "_provider", None), "webhook_secret", None)
             or webhook_secret
         )
         self.stripe_webhook_secret: str | None = (
             stripe_webhook_secret
-            or os.environ.get("STRIPE_WEBHOOK_SECRET")
-            or os.environ.get("AGENTPAY_WEBHOOK_SECRET")
+            or (config.stripe_webhook_secret if config else None)
             or getattr(getattr(self.reconciler, "_provider", None), "webhook_secret", None)
             or webhook_secret
         )
+        self.generic_webhook_secret: str | None = (
+            config.generic_webhook_secret if config else None
+        ) or webhook_secret
 
         self._last_response_headers: dict[str, str] = {}
-        self._emergency_paused: bool = False
-        self._paused_scopes: set[str] = set()
-        self._pause_metadata: dict[str, Any] = {}
-        self._webhook_lock: threading.Lock = threading.Lock()
-        self._processed_webhook_events: set[str] = set()
+        self.client_ip_resolver = client_ip_resolver or ClientIpResolver.from_cidrs(
+            config.trusted_proxies if config else ()
+        )
+        dedup_max = config.webhook_dedup_cache_max if config else 100_000
+        self.webhook_dedup_cache = BoundedRecentKeys(max_entries=dedup_max)
+        self.tenant_resolver = WebhookTenantResolver(mapping_repo=self.provider_mapping_repo)
+        self.webhook_ingestion_service = WebhookIngestionService(
+            dedup_cache=self.webhook_dedup_cache,
+            webhook_event_repo=self.webhook_event_repo,
+            tenant_resolver=self.tenant_resolver,
+            reconciler=self.reconciler,
+            audit_ledger=getattr(self.reconciler, "_audit_ledger", None),
+        )
         self.acp_adapter = AcpAdapter()
         self.ap2_adapter = Ap2Adapter()
         self.uap_adapter = UapAdapter()
-        self.x402_adapter = X402Adapter()
+        effective_x402_secret = x402_signing_secret or (
+            config.x402_signing_secret if config else None
+        )
+        if not effective_x402_secret:
+            if config is not None and config.is_production_like:
+                raise ConfigValidationError(
+                    "AGENTPAY_X402_SIGNING_SECRET is required in "
+                    f"'{config.environment.value}' environment (§7.2)."
+                )
+            effective_x402_secret = secrets.token_hex(32)
+        self.x402_adapter = X402Adapter(signing_secret=effective_x402_secret)
+        self.acp_session_repo: AcpCheckoutSessionRepository = (
+            acp_session_repo
+            or getattr(orchestrator, "_acp_session_repo", None)
+            or InMemoryAcpCheckoutSessionRepository()
+        )
+        self.acp_session_service = AcpCheckoutSessionService(
+            session_repo=self.acp_session_repo,
+            cart_repo=getattr(orchestrator, "_cart_repo", None) or InMemoryCartRepository(),
+            orchestrator=self.orchestrator,
+        )
+        self.ap2_mandate_verifier = Ap2MandateVerifier(
+            idempotency_store=self.idempotency_store,
+        )
+        self._serving_app = AsgiServingApp(
+            app=self,
+            max_inflight=(config.max_inflight_requests if config else 64),
+            drain_timeout_seconds=(config.drain_timeout_seconds if config else 25.0),
+            body_read_timeout_seconds=(config.body_read_timeout_seconds if config else 30.0),
+        )
 
     @property
     def last_response_headers(self) -> dict[str, str]:
@@ -333,93 +450,77 @@ class AgentPayApiApp:
         return ""
 
     @property
+    def _emergency_paused(self) -> bool:
+        """Legacy read-only alias delegating to authoritative emergency_pause_store (F-22)."""
+        return self.is_emergency_paused
+
+    @property
     def is_emergency_paused(self) -> bool:
-        """Return True if global emergency pause or any pause scope is active (§21, §67, AP-008)."""
-        return (
-            self.emergency_pause_store.is_globally_paused()
-            or self._emergency_paused
-            or "ALL" in self._paused_scopes
-            or len(self._paused_scopes) > 0
-        )
+        """Return True if emergency pause is active in authoritative store (§21, §67, AP-008, F-22)."""
+        return bool(self.emergency_pause_store.get_status().get("paused"))
 
     def is_emergency_paused_for(self, tenant_id: str = "") -> bool:
-        """Check if emergency pause is active for the platform or a specific tenant (§21, §67, AP-008, B-PAUSE-01)."""
-        if self.emergency_pause_store.is_paused_for(tenant_id):
-            return True
-        if self._emergency_paused or "ALL" in self._paused_scopes:
-            return True
-        if not tenant_id:
-            return False
-        clean = tenant_id.strip()
-        return clean in self._paused_scopes or f"tenant:{clean}" in self._paused_scopes
+        """Check if emergency pause is active for the platform or a specific tenant in authoritative store (§21, §67, AP-008, B-PAUSE-01, F-22)."""
+        return self.emergency_pause_store.is_paused_for(tenant_id)
 
     def pause_emergency(self, operator_id: str, reason: str, scope: str = "ALL") -> None:
         """Trigger emergency kill switch (§21, §67, AP-008, B-PAUSE-01)."""
         self.emergency_pause_store.pause(operator_id=operator_id, reason=reason, scope=scope)
-        norm_scope = scope.strip() if scope else "ALL"
-        upper_scope = norm_scope.upper()
-        if (
-            upper_scope == "ALL"
-            or upper_scope.startswith("ALL")
-            or upper_scope in ("GLOBAL", "CLUSTER")
-        ):
-            self._emergency_paused = True
-            self._paused_scopes.add("ALL")
-        else:
-            self._paused_scopes.add(norm_scope)
-            if norm_scope.startswith("tenant:"):
-                self._paused_scopes.add(norm_scope[len("tenant:") :])
-            else:
-                self._paused_scopes.add(f"tenant:{norm_scope}")
-        self._pause_metadata = {
-            "operator_id": operator_id,
-            "paused_by": operator_id,
-            "reason": reason,
-            "scope": norm_scope,
-            "paused_at": datetime.now(UTC).isoformat(),
-            "active_scopes": sorted(self._paused_scopes),
-        }
 
     def resume_emergency(self, operator_id: str, scope: str = "ALL") -> None:
         """Resume normal autonomous operations (§21, §67, AP-008, B-PAUSE-01)."""
         self.emergency_pause_store.resume(operator_id=operator_id, scope=scope)
-        norm_scope = scope.strip() if scope else "ALL"
-        upper_scope = norm_scope.upper()
-        if (
-            upper_scope == "ALL"
-            or upper_scope.startswith("ALL")
-            or upper_scope in ("GLOBAL", "CLUSTER")
-        ):
-            self._emergency_paused = False
-            self._paused_scopes.clear()
-        else:
-            self._paused_scopes.discard(norm_scope)
-            if norm_scope.startswith("tenant:"):
-                self._paused_scopes.discard(norm_scope[len("tenant:") :])
-            else:
-                self._paused_scopes.discard(f"tenant:{norm_scope}")
-            if not self._paused_scopes:
-                self._emergency_paused = False
-        self._pause_metadata = {
-            "operator_id": operator_id,
-            "resumed_by": operator_id,
-            "resumed_at": datetime.now(UTC).isoformat(),
-            "scope": norm_scope,
-            "active_scopes": sorted(self._paused_scopes),
-        }
 
     def get_emergency_status(self) -> dict[str, Any]:
         """Return current emergency kill switch status (§21, §67, AP-008)."""
         store_status = self.emergency_pause_store.get_status()
-        is_paused = self.is_emergency_paused
-        scopes = sorted(set(self._paused_scopes) | set(store_status.get("scopes", [])))
-        metadata = dict(store_status.get("metadata") or self._pause_metadata)
+        is_paused = bool(store_status.get("paused"))
+        scopes_set: set[str] = set()
+        for raw_scope in store_status.get("scopes", []):
+            scope_str = str(raw_scope)
+            if not scope_str:
+                continue
+            scopes_set.add(scope_str)
+            if scope_str != "ALL":
+                bare_tenant = (
+                    scope_str[len("tenant:") :] if scope_str.startswith("tenant:") else scope_str
+                )
+                scopes_set.add(bare_tenant)
+                scopes_set.add(f"tenant:{bare_tenant}")
+        metadata = dict(store_status.get("metadata") or {})
+        if "paused_by" in metadata and "operator_id" not in metadata:
+            metadata["operator_id"] = metadata["paused_by"]
         return {
             "paused": is_paused,
             "emergency_paused": is_paused,
-            "scopes": scopes,
+            "scopes": sorted(scopes_set),
             "metadata": metadata,
         }
+
+    def _sanitize_dependency_error(self, err: Exception | str) -> str:
+        """Sanitize error message to prevent leaking internal database hosts, ports, or credentials (§14.2)."""
+        msg = str(err)
+        lower = msg.lower()
+        if any(
+            token in lower
+            for token in (
+                "connection refused",
+                "operationalerror",
+                "could not connect",
+                "psycopg",
+                "sqlite3",
+                "sql:",
+                "password",
+                "dsn",
+                "10.",
+                "192.168.",
+                "172.",
+                "127.0.0.1",
+                "localhost",
+            )
+        ):
+            return "Required dependency is currently unavailable"
+        return msg or "Required dependency is currently unavailable"
 
     def _error_response(
         self,
@@ -434,6 +535,8 @@ class AgentPayApiApp:
         effective_trace_id = trace_id or _current_trace_id.get()
         if headers:
             self._update_response_headers(headers)
+        if code == "DEPENDENCY_UNAVAILABLE":
+            message = self._sanitize_dependency_error(message)
         err = ApiErrorResponse(
             error=ApiErrorDetail(
                 code=code,
@@ -450,8 +553,10 @@ class AgentPayApiApp:
         if method != "POST":
             return False
         return (
-            path in ("/api/v1/actions", "/agent/actions", "/agent/checkout")
+            path
+            in ("/api/v1/actions", "/agent/actions", "/agent/checkout", "/api/v1/agent/checkout")
             or path.startswith("/agent/carts")
+            or path.startswith("/api/v1/acp/checkout_sessions")
             or path.startswith("/api/v1/protocols/")
             or path.startswith("/api/v1/tools/")
             or path.startswith("/agent/tools/")
@@ -470,6 +575,8 @@ class AgentPayApiApp:
             path == "/agent/catalog"
             or path.startswith("/agent/products/")
             or path.startswith("/agent/carts")
+            or path.startswith("/api/v1/acp/checkout_sessions")
+            or path.startswith("/api/v1/protocols/acp/checkout_sessions")
             or path.startswith("/api/v1/approvals")
         )
 
@@ -532,23 +639,42 @@ class AgentPayApiApp:
             agent_refill = self._mutating_agent_refill_rate
             tenant_cap = self._mutating_tenant_capacity
             tenant_refill = self._mutating_tenant_refill_rate
-            agent_key = f"agent:{tenant_id}:{principal_id}"
-            tenant_key = f"tenant:{tenant_id}"
+            agent_key = build_tenant_rate_limit_key(tenant_id, f"agent:{principal_id}")
+            tenant_key = build_tenant_rate_limit_key(tenant_id, "root")
         else:
             agent_cap = self._read_agent_capacity
             agent_refill = self._read_agent_refill_rate
             tenant_cap = self._read_tenant_capacity
             tenant_refill = self._read_tenant_refill_rate
-            agent_key = f"agent:read:{tenant_id}:{principal_id}"
-            tenant_key = f"tenant:read:{tenant_id}"
+            agent_key = build_tenant_rate_limit_key(tenant_id, f"agent:read:{principal_id}")
+            tenant_key = build_tenant_rate_limit_key(tenant_id, "read")
 
+        active_limiter = self.rate_limiter
         # 1. Check Agent Bucket
-        agent_res = self.rate_limiter.check_rate_limit(
-            key=agent_key,
-            cost=1,
-            capacity=agent_cap,
-            refill_rate_per_sec=agent_refill,
-        )
+        try:
+            agent_res = active_limiter.check_rate_limit(
+                key=agent_key,
+                cost=1,
+                capacity=agent_cap,
+                refill_rate_per_sec=agent_refill,
+            )
+        except DependencyUnavailableError:
+            if is_mutating:
+                status, body = self._error_response(
+                    503,
+                    "DEPENDENCY_UNAVAILABLE",
+                    "Shared rate limiter store is currently unavailable",
+                    request_id=request_id,
+                )
+                return status, body, {}
+            active_limiter = self._fallback_rate_limiter
+            agent_res = active_limiter.check_rate_limit(
+                key=agent_key,
+                cost=1,
+                capacity=agent_cap,
+                refill_rate_per_sec=agent_refill,
+            )
+
         if not agent_res.allowed:
             retry_secs = max(1, math.ceil(agent_res.retry_after_seconds))
             details = {
@@ -574,12 +700,29 @@ class AgentPayApiApp:
             return status, body, rl_headers
 
         # 2. Check Tenant Bucket
-        tenant_res = self.rate_limiter.check_rate_limit(
-            key=tenant_key,
-            cost=1,
-            capacity=tenant_cap,
-            refill_rate_per_sec=tenant_refill,
-        )
+        try:
+            tenant_res = active_limiter.check_rate_limit(
+                key=tenant_key,
+                cost=1,
+                capacity=tenant_cap,
+                refill_rate_per_sec=tenant_refill,
+            )
+        except DependencyUnavailableError:
+            if is_mutating:
+                status, body = self._error_response(
+                    503,
+                    "DEPENDENCY_UNAVAILABLE",
+                    "Shared rate limiter store is currently unavailable",
+                    request_id=request_id,
+                )
+                return status, body, {}
+            active_limiter = self._fallback_rate_limiter
+            tenant_res = active_limiter.check_rate_limit(
+                key=tenant_key,
+                cost=1,
+                capacity=tenant_cap,
+                refill_rate_per_sec=tenant_refill,
+            )
         if not tenant_res.allowed:
             retry_secs = max(1, math.ceil(tenant_res.retry_after_seconds))
             details = {
@@ -614,45 +757,57 @@ class AgentPayApiApp:
         )
         return None
 
-    def _extract_client_ip(self, headers: dict[str, str]) -> str:
-        """Extract client IP address from proxy headers or fall back to loopback (§60, §62)."""
-        xff = headers.get("x-forwarded-for") or headers.get("x-real-ip") or headers.get("client-ip")
-        if xff:
-            return xff.split(",")[0].strip()
-        return "127.0.0.1"
+    def _extract_client_ip(self, headers: dict[str, str], peer_address: str | None = None) -> str:
+        """Extract client IP address strictly according to proxy trust rules (Req 6, ADR-0009)."""
+        return self.client_ip_resolver.resolve(headers=headers, peer_address=peer_address)
 
     def _authenticate_request(
-        self, headers: dict[str, str], request_id: str
+        self,
+        headers: dict[str, str],
+        request_id: str,
+        peer_address: str | None = None,
+        method: str = "",
+        url: str = "",
     ) -> tuple[Credential | None, tuple[int, dict[str, Any]] | None]:
-        """Extract and verify caller credentials from Authorization or X-API-Key headers (§14)."""
+        """Extract and verify caller credentials from Authorization or X-API-Key headers (§14, ADR-0010)."""
         auth_header = headers.get("authorization", "").strip()
         api_key_header = headers.get("x-api-key", "").strip()
 
         raw_secret: str | None = None
+        is_dpop: bool = False
+        is_api_key: bool = False
         if auth_header:
             lower_auth = auth_header.lower()
             if lower_auth.startswith("bearer ") or lower_auth.startswith("apikey "):
                 raw_secret = auth_header[7:].strip()
+                if lower_auth.startswith("apikey "):
+                    is_api_key = True
+            elif lower_auth.startswith("dpop "):
+                raw_secret = auth_header[5:].strip()
+                is_dpop = True
             else:
                 if self.abuse_detector is not None:
                     self.abuse_detector.record_auth_failure(
-                        client_ip=self._extract_client_ip(headers),
-                        tenant_id=headers.get("x-tenant-id", "system"),
+                        client_ip=self._extract_client_ip(headers, peer_address=peer_address),
+                        tenant_id="SYSTEM",
+                        asserted_tenant_hint=headers.get("x-tenant-id", ""),
                     )
                 return None, self._error_response(
                     401,
                     "UNAUTHENTICATED",
-                    "Unsupported authorization scheme (expected Bearer or ApiKey)",
+                    "Unsupported authorization scheme (expected Bearer, DPoP, or ApiKey)",
                     request_id,
                 )
         elif api_key_header:
             raw_secret = api_key_header
+            is_api_key = True
 
         if not raw_secret:
             if self.abuse_detector is not None:
                 self.abuse_detector.record_auth_failure(
-                    client_ip=self._extract_client_ip(headers),
-                    tenant_id=headers.get("x-tenant-id", "system"),
+                    client_ip=self._extract_client_ip(headers, peer_address=peer_address),
+                    tenant_id="SYSTEM",
+                    asserted_tenant_hint=headers.get("x-tenant-id", ""),
                 )
             return None, self._error_response(
                 401,
@@ -661,13 +816,179 @@ class AgentPayApiApp:
                 request_id,
             )
 
+        if (
+            is_api_key
+            and self.config is not None
+            and self.config.environment == Environment.PRODUCTION
+            and not getattr(self.config, "allow_api_keys_in_production", False)
+        ):
+            if self.abuse_detector is not None:
+                self.abuse_detector.record_auth_failure(
+                    client_ip=self._extract_client_ip(headers, peer_address=peer_address),
+                    tenant_id="SYSTEM",
+                    asserted_tenant_hint=headers.get("x-tenant-id", ""),
+                )
+            return None, self._error_response(
+                401,
+                "UNAUTHENTICATED",
+                "API key authentication is not permitted in production without AGENTPAY_ALLOW_API_KEYS_IN_PRODUCTION=true",
+                request_id,
+            )
+
+        # Check for standards-based JWT token (RFC 9068, ADR-0010)
+        if raw_secret.count(".") == 2 and self.token_validator is not None:
+            dpop_proof = headers.get("dpop")
+            try:
+                unverified = jwt.decode(
+                    raw_secret,
+                    options={
+                        "verify_signature": False,
+                        "verify_exp": False,
+                        "verify_nbf": False,
+                        "verify_aud": False,
+                        "verify_iss": False,
+                    },
+                )
+                if (
+                    isinstance(unverified.get("cnf"), dict)
+                    and unverified["cnf"].get("jkt")
+                    and not is_dpop
+                ):
+                    if self.abuse_detector is not None:
+                        self.abuse_detector.record_auth_failure(
+                            client_ip=self._extract_client_ip(headers, peer_address=peer_address),
+                            tenant_id="SYSTEM",
+                            asserted_tenant_hint=headers.get("x-tenant-id", ""),
+                        )
+                    return None, self._error_response(
+                        401,
+                        "UNAUTHENTICATED",
+                        "DPoP-bound access token presented with Bearer scheme (expected DPoP scheme)",
+                        request_id,
+                    )
+
+                principal = self.token_validator.validate(
+                    raw_secret,
+                    method=method,
+                    url=url,
+                    dpop_proof=dpop_proof,
+                )
+            except TokenRejected as err:
+                if self.abuse_detector is not None:
+                    self.abuse_detector.record_auth_failure(
+                        client_ip=self._extract_client_ip(headers, peer_address=peer_address),
+                        tenant_id="SYSTEM",
+                        asserted_tenant_hint=headers.get("x-tenant-id", ""),
+                    )
+                return None, self._error_response(
+                    401,
+                    err.code,
+                    str(err),
+                    request_id,
+                )
+            except DependencyUnavailableError:
+                raise
+            except Exception as err:
+                if self.abuse_detector is not None:
+                    self.abuse_detector.record_auth_failure(
+                        client_ip=self._extract_client_ip(headers, peer_address=peer_address),
+                        tenant_id="SYSTEM",
+                        asserted_tenant_hint=headers.get("x-tenant-id", ""),
+                    )
+                return None, self._error_response(
+                    401,
+                    "UNAUTHENTICATED",
+                    f"Token validation failed: {err}",
+                    request_id,
+                )
+
+            effective_scopes = tuple(principal.scopes)
+            principal_id = principal.principal_id
+            if principal.agent_id:
+                cache_key = (principal.tenant_id, principal.agent_id)
+                now_ts = time.time()
+                cached = self._agent_status_cache.get(cache_key)
+                if cached and (now_ts - cached[1] <= 2.0):
+                    agent_status, _, agent_scopes, agent_principal = cached
+                else:
+                    agent = None
+                    if self.orchestrator._agent_repo is not None:
+                        agent = self.orchestrator._agent_repo.get(
+                            principal.tenant_id, principal.agent_id
+                        )
+                    if agent is None:
+                        if self.abuse_detector is not None:
+                            self.abuse_detector.record_auth_failure(
+                                client_ip=self._extract_client_ip(
+                                    headers, peer_address=peer_address
+                                ),
+                                tenant_id="SYSTEM",
+                                asserted_tenant_hint=headers.get("x-tenant-id", ""),
+                            )
+                        return None, self._error_response(
+                            401,
+                            "UNAUTHENTICATED",
+                            f"Agent '{principal.agent_id}' not found",
+                            request_id,
+                        )
+                    agent_status = agent.status
+                    agent_scopes = tuple(agent.scopes)
+                    agent_principal = agent.principal_id
+                    self._agent_status_cache[cache_key] = (
+                        agent_status,
+                        now_ts,
+                        agent_scopes,
+                        agent_principal,
+                    )
+
+                if agent_status in (
+                    AgentStatus.REVOKED,
+                    AgentStatus.SUSPENDED,
+                    AgentStatus.QUARANTINED,
+                    AgentStatus.EXPIRED,
+                ):
+                    if self.abuse_detector is not None:
+                        self.abuse_detector.record_auth_failure(
+                            client_ip=self._extract_client_ip(headers, peer_address=peer_address),
+                            tenant_id="SYSTEM",
+                            asserted_tenant_hint=headers.get("x-tenant-id", ""),
+                        )
+                    return None, self._error_response(
+                        401,
+                        "UNAUTHENTICATED",
+                        f"Agent '{principal.agent_id}' is {agent_status.value.lower()}",
+                        request_id,
+                    )
+
+                effective_scopes = (
+                    tuple(principal.scopes & set(agent_scopes))
+                    if agent_scopes
+                    else tuple(principal.scopes)
+                )
+                principal_id = principal.agent_id
+
+            token_cred = Credential(
+                credential_id=f"token_{principal.subject}",
+                tenant_id=principal.tenant_id,
+                principal_id=principal_id,
+                credential_type=CredentialType.BEARER_TOKEN,
+                secret_hash=hashlib.sha256(raw_secret.encode("utf-8")).hexdigest(),
+                expires_at=principal.expires_at,
+                status=CredentialStatus.ACTIVE,
+                role=None,
+                scopes=effective_scopes,
+                validated_principal=principal,
+            )
+            return token_cred, None
+
         secret_hash = Credential.hash_secret(raw_secret)
         cred = self.credential_repo.get_by_secret_hash(secret_hash)
         if cred is None:
             if self.abuse_detector is not None:
                 self.abuse_detector.record_auth_failure(
-                    client_ip=self._extract_client_ip(headers),
-                    tenant_id=headers.get("x-tenant-id", "system"),
+                    client_ip=self._extract_client_ip(headers, peer_address=peer_address),
+                    tenant_id="SYSTEM",
+                    asserted_tenant_hint=headers.get("x-tenant-id", ""),
                 )
             return None, self._error_response(
                 401,
@@ -683,8 +1004,9 @@ class AgentPayApiApp:
         if not cred.verify_secret(raw_secret):
             if self.abuse_detector is not None:
                 self.abuse_detector.record_auth_failure(
-                    client_ip=self._extract_client_ip(headers),
-                    tenant_id=headers.get("x-tenant-id", "system"),
+                    client_ip=self._extract_client_ip(headers, peer_address=peer_address),
+                    tenant_id="SYSTEM",
+                    asserted_tenant_hint=headers.get("x-tenant-id", ""),
                 )
             return None, self._error_response(
                 401,
@@ -696,8 +1018,9 @@ class AgentPayApiApp:
         if cred.status is CredentialStatus.REVOKED:
             if self.abuse_detector is not None:
                 self.abuse_detector.record_auth_failure(
-                    client_ip=self._extract_client_ip(headers),
-                    tenant_id=headers.get("x-tenant-id", "system"),
+                    client_ip=self._extract_client_ip(headers, peer_address=peer_address),
+                    tenant_id="SYSTEM",
+                    asserted_tenant_hint=headers.get("x-tenant-id", ""),
                 )
             return None, self._error_response(
                 401,
@@ -709,8 +1032,9 @@ class AgentPayApiApp:
         if cred.is_expired() or cred.status is CredentialStatus.EXPIRED:
             if self.abuse_detector is not None:
                 self.abuse_detector.record_auth_failure(
-                    client_ip=self._extract_client_ip(headers),
-                    tenant_id=headers.get("x-tenant-id", "system"),
+                    client_ip=self._extract_client_ip(headers, peer_address=peer_address),
+                    tenant_id="SYSTEM",
+                    asserted_tenant_hint=headers.get("x-tenant-id", ""),
                 )
             return None, self._error_response(
                 401,
@@ -722,8 +1046,9 @@ class AgentPayApiApp:
         if not cred.is_active:
             if self.abuse_detector is not None:
                 self.abuse_detector.record_auth_failure(
-                    client_ip=self._extract_client_ip(headers),
-                    tenant_id=headers.get("x-tenant-id", "system"),
+                    client_ip=self._extract_client_ip(headers, peer_address=peer_address),
+                    tenant_id="SYSTEM",
+                    asserted_tenant_hint=headers.get("x-tenant-id", ""),
                 )
             return None, self._error_response(
                 401,
@@ -772,6 +1097,36 @@ class AgentPayApiApp:
         already proven by passing the tenant-binding check. Auditors and merchant
         administrators may not initiate commerce actions at all.
         """
+        if cred.validated_principal is not None:
+            p: ValidatedPrincipal = cred.validated_principal
+            if tenant_id != p.tenant_id:
+                return self._error_response(
+                    403,
+                    "IDENTITY_MISMATCH",
+                    f"Asserted tenant_id '{tenant_id}' does not match token claim '{p.tenant_id}'",
+                    request_id,
+                    details={"token_tenant_id": p.tenant_id, "asserted_tenant_id": tenant_id},
+                )
+            if agent_id is not None and p.agent_id is not None and agent_id != p.agent_id:
+                return self._error_response(
+                    403,
+                    "IDENTITY_MISMATCH",
+                    f"Asserted agent_id '{agent_id}' does not match token claim '{p.agent_id}'",
+                    request_id,
+                    details={"token_agent_id": p.agent_id, "asserted_agent_id": agent_id},
+                )
+            if principal_id is not None and p.principal_id and principal_id != p.principal_id:
+                return self._error_response(
+                    403,
+                    "IDENTITY_MISMATCH",
+                    f"Asserted principal_id '{principal_id}' does not match token claim '{p.principal_id}'",
+                    request_id,
+                    details={
+                        "token_principal_id": p.principal_id,
+                        "asserted_principal_id": principal_id,
+                    },
+                )
+
         if cred.tenant_id != tenant_id and cred.tenant_id != "SYSTEM":
             return self._error_response(
                 403,
@@ -1013,6 +1368,39 @@ class AgentPayApiApp:
             details={"mismatches": mismatches},
         )
 
+    def _authorize_acp_session_access(
+        self,
+        cred: Credential,
+        *,
+        tenant_id: str,
+        session_id: str,
+        request_id: str,
+        context: str,
+    ) -> tuple[int, dict[str, Any]] | None:
+        """Enforce caller/agent ownership on an existing ACP checkout session (§14, §15, ADR-0010)."""
+        session = self.acp_session_repo.get(tenant_id, session_id)
+        if session is None:
+            return None
+        cart = self.acp_session_service.cart_repo.get(tenant_id, session.cart_id)
+        if cart is None:
+            return None
+        return self._check_actor_identity(
+            cred,
+            tenant_id=tenant_id,
+            agent_id=cart.agent_id,
+            principal_id=cart.principal_id,
+            request_id=request_id,
+            context=context,
+        )
+
+    def _resolve_ap2_trust_anchors(self, tenant_id: str) -> tuple[Any, ...]:
+        """Resolve per-tenant AP2 v0.2 ECDSA trust anchors without global fallback (§18.4, ADR-0016)."""
+        if tenant_id in self._ap2_trust_anchors:
+            return self._ap2_trust_anchors[tenant_id]
+        if self.config is not None and tenant_id in self.config.ap2_trust_anchors:
+            return self.config.ap2_trust_anchors[tenant_id]
+        return ()
+
     def handle_request(
         self,
         method: str,
@@ -1020,12 +1408,18 @@ class AgentPayApiApp:
         headers: dict[str, str],
         body: Any = None,
         raw_body: bytes | None = None,
+        *,
+        peer_address: str | None = None,
     ) -> ApiResponse:
         """Synchronous dispatch for hermetic testing and clean request processing."""
         hdrs = {k.lower(): v for k, v in headers.items()}
         request_id = hdrs.get("x-request-id", f"req_{uuid.uuid4().hex[:12]}")
+        trace_header = hdrs.get("traceparent")
+        parsed_ctx = parse_traceparent(trace_header) if trace_header else None
         trace_id = (
-            hdrs.get("x-trace-id") or hdrs.get("traceparent") or f"trace_{uuid.uuid4().hex[:12]}"
+            hdrs.get("x-trace-id")
+            or (parsed_ctx.trace_id if parsed_ctx is not None else None)
+            or (generate_trace_id() if trace_header else f"trace_{uuid.uuid4().hex[:12]}")
         )
         tenant_id = hdrs.get("x-tenant-id", "")
         response_headers = {
@@ -1040,91 +1434,113 @@ class AgentPayApiApp:
 
         ctx_token = _current_trace_id.set(trace_id)
         headers_token = _current_response_headers.set(response_headers)
-        try:
-            # Request body size boundary enforcement (§62, B-SRV-01)
-            if raw_body is not None and len(raw_body) > MAX_REQUEST_BODY_BYTES:
-                status_code, resp_data = self._error_response(
-                    413,
-                    "PAYLOAD_TOO_LARGE",
-                    f"Request body exceeds maximum permitted size of {MAX_REQUEST_BODY_BYTES} bytes",
+        with bound_log_context(trace_id=trace_id, request_id=request_id, tenant_id=tenant_id):
+            try:
+                # Request body size boundary enforcement (§62, B-SRV-01)
+                if raw_body is not None and len(raw_body) > MAX_REQUEST_BODY_BYTES:
+                    status_code, resp_data = self._error_response(
+                        413,
+                        "PAYLOAD_TOO_LARGE",
+                        f"Request body exceeds maximum permitted size of {MAX_REQUEST_BODY_BYTES} bytes",
+                        request_id,
+                        details={
+                            "max_bytes": MAX_REQUEST_BODY_BYTES,
+                            "received_bytes": len(raw_body),
+                        },
+                    )
+                    return ApiResponse(status_code, resp_data, response_headers)
+
+                content_length_str = hdrs.get("content-length", "")
+                if content_length_str:
+                    try:
+                        cl = int(content_length_str)
+                        if cl > MAX_REQUEST_BODY_BYTES:
+                            status_code, resp_data = self._error_response(
+                                413,
+                                "PAYLOAD_TOO_LARGE",
+                                f"Request body exceeds maximum permitted size of {MAX_REQUEST_BODY_BYTES} bytes",
+                                request_id,
+                                details={"max_bytes": MAX_REQUEST_BODY_BYTES, "declared_bytes": cl},
+                            )
+                            return ApiResponse(status_code, resp_data, response_headers)
+                    except ValueError:
+                        pass
+
+                # Strict Content-Type enforcement on mutating requests with non-empty body (§12, Feature 17)
+                method_upper = method.upper()
+                if method_upper in ("POST", "PUT", "PATCH"):
+                    has_body = (raw_body is not None and len(raw_body) > 0) or (body is not None)
+                    if has_body:
+                        ct = hdrs.get("content-type", "").strip().lower()
+                        if not ct.startswith("application/json"):
+                            status_code, resp_data = self._error_response(
+                                415,
+                                "UNSUPPORTED_MEDIA_TYPE",
+                                "Content-Type must be application/json for mutating requests",
+                                request_id,
+                            )
+                            return ApiResponse(status_code, resp_data, response_headers)
+
+                status_code, resp_data = self._dispatch(
+                    method,
+                    path,
+                    hdrs,
+                    body,
                     request_id,
-                    details={"max_bytes": MAX_REQUEST_BODY_BYTES, "received_bytes": len(raw_body)},
+                    tenant_id,
+                    trace_id,
+                    raw_body=raw_body,
+                    peer_address=peer_address,
                 )
                 return ApiResponse(status_code, resp_data, response_headers)
-
-            content_length_str = hdrs.get("content-length", "")
-            if content_length_str:
-                try:
-                    cl = int(content_length_str)
-                    if cl > MAX_REQUEST_BODY_BYTES:
-                        status_code, resp_data = self._error_response(
-                            413,
-                            "PAYLOAD_TOO_LARGE",
-                            f"Request body exceeds maximum permitted size of {MAX_REQUEST_BODY_BYTES} bytes",
-                            request_id,
-                            details={"max_bytes": MAX_REQUEST_BODY_BYTES, "declared_bytes": cl},
-                        )
-                        return ApiResponse(status_code, resp_data, response_headers)
-                except ValueError:
-                    pass
-
-            # Strict Content-Type enforcement on mutating requests with non-empty body (§12, Feature 17)
-            method_upper = method.upper()
-            if method_upper in ("POST", "PUT", "PATCH"):
-                has_body = (raw_body is not None and len(raw_body) > 0) or (body is not None)
-                if has_body:
-                    ct = hdrs.get("content-type", "").strip().lower()
-                    if not ct.startswith("application/json"):
-                        status_code, resp_data = self._error_response(
-                            415,
-                            "UNSUPPORTED_MEDIA_TYPE",
-                            "Content-Type must be application/json for mutating requests",
-                            request_id,
-                        )
-                        return ApiResponse(status_code, resp_data, response_headers)
-
-            status_code, resp_data = self._dispatch(
-                method, path, hdrs, body, request_id, tenant_id, trace_id, raw_body=raw_body
-            )
-            return ApiResponse(status_code, resp_data, response_headers)
-        except RateLimitExceededError as err:
-            ceil_secs = max(1, math.ceil(err.retry_after_seconds))
-            rl_headers = {
-                "retry-after": str(ceil_secs),
-            }
-            status_code, resp_data = self._error_response(
-                429,
-                "RATE_LIMIT_EXCEEDED",
-                str(err),
-                request_id,
-                details={
-                    "retry_after_seconds": err.retry_after_seconds,
-                    "scope": err.scope,
-                },
-                headers=rl_headers,
-            )
-            return ApiResponse(status_code, resp_data, response_headers)
-        except UnknownToolError as err:
-            status_code, resp_data = self._error_response(400, "UNKNOWN_TOOL", str(err), request_id)
-            return ApiResponse(status_code, resp_data, response_headers)
-        except UnauthorizedToolAccessError as err:
-            status_code, resp_data = self._error_response(
-                403, "UNAUTHORIZED_TOOL_ACCESS", str(err), request_id
-            )
-            return ApiResponse(status_code, resp_data, response_headers)
-        except Exception:
-            status_code, resp_data = self._error_response(
-                500,
-                "INTERNAL_ERROR",
-                "An unexpected internal error occurred",
-                request_id,
-                trace_id=trace_id,
-            )
-            return ApiResponse(status_code, resp_data, response_headers)
-        finally:
-            self._last_response_headers = dict(response_headers)
-            _current_response_headers.reset(headers_token)
-            _current_trace_id.reset(ctx_token)
+            except DependencyUnavailableError as err:
+                status_code, resp_data = self._error_response(
+                    503,
+                    "DEPENDENCY_UNAVAILABLE",
+                    str(err),
+                    request_id,
+                )
+                return ApiResponse(status_code, resp_data, response_headers)
+            except RateLimitExceededError as err:
+                ceil_secs = max(1, math.ceil(err.retry_after_seconds))
+                rl_headers = {
+                    "retry-after": str(ceil_secs),
+                }
+                status_code, resp_data = self._error_response(
+                    429,
+                    "RATE_LIMIT_EXCEEDED",
+                    str(err),
+                    request_id,
+                    details={
+                        "retry_after_seconds": err.retry_after_seconds,
+                        "scope": err.scope,
+                    },
+                    headers=rl_headers,
+                )
+                return ApiResponse(status_code, resp_data, response_headers)
+            except UnknownToolError as err:
+                status_code, resp_data = self._error_response(
+                    400, "UNKNOWN_TOOL", str(err), request_id
+                )
+                return ApiResponse(status_code, resp_data, response_headers)
+            except UnauthorizedToolAccessError as err:
+                status_code, resp_data = self._error_response(
+                    403, "UNAUTHORIZED_TOOL_ACCESS", str(err), request_id
+                )
+                return ApiResponse(status_code, resp_data, response_headers)
+            except Exception:
+                status_code, resp_data = self._error_response(
+                    500,
+                    "INTERNAL_ERROR",
+                    "An unexpected internal error occurred",
+                    request_id,
+                    trace_id=trace_id,
+                )
+                return ApiResponse(status_code, resp_data, response_headers)
+            finally:
+                self._last_response_headers = dict(response_headers)
+                _current_response_headers.reset(headers_token)
+                _current_trace_id.reset(ctx_token)
 
     def handle_request_with_headers(
         self,
@@ -1133,10 +1549,59 @@ class AgentPayApiApp:
         headers: dict[str, str],
         body: Any = None,
         raw_body: bytes | None = None,
+        *,
+        peer_address: str | None = None,
     ) -> tuple[int, dict[str, Any], dict[str, str]]:
         """Dispatch returning explicit 3-tuple (status_code, body, headers)."""
-        resp = self.handle_request(method, path, headers, body, raw_body=raw_body)
+        resp = self.handle_request(
+            method, path, headers, body, raw_body=raw_body, peer_address=peer_address
+        )
         return resp.status_code, resp.body, resp.headers
+
+    def _get_razorpay_verifier(self) -> RazorpayWebhookVerifier:
+        rotating = (
+            self.secret_provider.get_rotating("RAZORPAY_WEBHOOK_SECRET")
+            if self.secret_provider is not None
+            else None
+        )
+        secret = rotating or self.razorpay_webhook_secret
+        if not secret:
+            raise WebhookRejected(
+                500,
+                "WEBHOOK_SECRET_NOT_CONFIGURED",
+                "Razorpay webhook signing secret is not configured; refusing to verify signatures",
+            )
+        return RazorpayWebhookVerifier(secret)
+
+    def _get_stripe_verifier(self) -> StripeWebhookVerifier:
+        rotating = (
+            self.secret_provider.get_rotating("STRIPE_WEBHOOK_SECRET")
+            if self.secret_provider is not None
+            else None
+        )
+        secret = rotating or self.stripe_webhook_secret
+        if not secret:
+            raise WebhookRejected(
+                500,
+                "WEBHOOK_SECRET_NOT_CONFIGURED",
+                "Stripe webhook signing secret is not configured; refusing to verify signatures",
+            )
+        return StripeWebhookVerifier(secret)
+
+    def _get_generic_verifier(self) -> GenericWebhookVerifier:
+        rotating = None
+        if self.secret_provider is not None:
+            rotating = self.secret_provider.get_rotating("AGENTPAY_GENERIC_WEBHOOK_SECRET")
+            if rotating is None and not (self.config and self.config.is_production_like):
+                rotating = self.secret_provider.get_rotating("AGENTPAY_WEBHOOK_SECRET")
+        secret = rotating or self.generic_webhook_secret or self.webhook_secret
+        if not secret:
+            raise WebhookRejected(
+                500,
+                "WEBHOOK_SECRET_NOT_CONFIGURED",
+                "Webhook signing secret is not configured; refusing to verify signatures",
+            )
+        return GenericWebhookVerifier(secret)
 
     def _handle_payment_webhook(
         self,
@@ -1147,290 +1612,39 @@ class AgentPayApiApp:
         trace_id: str,
         raw_body: bytes | None = None,
     ) -> tuple[int, dict[str, Any]]:
-        """Process incoming provider payment webhook with HMAC validation and replay protection (§61)."""
-        if body is None or not isinstance(body, dict):
+        """Process incoming provider payment webhook with HMAC validation and replay protection (ADR-0008)."""
+        if self.config and self.config.environment == Environment.PRODUCTION:
+            return self._error_response(
+                404,
+                "ENDPOINT_NOT_FOUND",
+                "Generic webhook endpoint is disabled in production",
+                request_id,
+            )
+
+        raw_bytes: bytes = b""
+        if raw_body is not None:
+            raw_bytes = raw_body
+        elif body is not None:
+            raw_bytes = json.dumps(body, separators=(",", ":")).encode("utf-8")
+        else:
             return self._error_response(
                 400, "INVALID_PAYLOAD", "Missing or invalid JSON payload", request_id
             )
 
-        # 1. Enforce X-Webhook-Signature header
-        sig_header = headers.get("x-webhook-signature", "").strip()
-        if not sig_header:
-            return self._error_response(
-                401,
-                "INVALID_WEBHOOK_SIGNATURE",
-                "Missing or blank X-Webhook-Signature header",
-                request_id,
-            )
-
-        # 2. Enforce Timestamp Freshness & Skew Window (§61)
-        ts_str = headers.get("x-webhook-timestamp", "").strip()
-        if not ts_str and "timestamp" in body:
-            ts_str = str(body["timestamp"]).strip()
-
-        if not ts_str:
-            return self._error_response(
-                400,
-                "INVALID_WEBHOOK_TIMESTAMP",
-                "Missing webhook timestamp in header or payload",
-                request_id,
-            )
+        try:
+            verifier = self._get_generic_verifier()
+        except WebhookRejected as exc:
+            return self._error_response(exc.http_status, exc.code, exc.message, request_id)
 
         try:
-            ts_num = float(ts_str)
-            if ts_num > 1e11:  # epoch milliseconds
-                ts_num = ts_num / 1000.0
-            event_dt = datetime.fromtimestamp(ts_num, tz=UTC)
-        except (ValueError, OverflowError):
-            try:
-                event_dt = datetime.fromisoformat(ts_str.replace("Z", "+00:00"))
-            except ValueError:
-                return self._error_response(
-                    400,
-                    "INVALID_WEBHOOK_TIMESTAMP",
-                    f"Unparseable webhook timestamp '{ts_str}'",
-                    request_id,
-                )
-
-        age_seconds = (datetime.now(UTC) - event_dt).total_seconds()
-        # Enforce timestamp window: past age > 300s rejected, future skew > 30s rejected (§61)
-        if age_seconds > 300.0 or age_seconds < -30.0:
+            verified = verifier.verify(headers, raw_bytes)
+        except WebhookRejected as exc:
             return self._error_response(
-                401,
-                "EXPIRED_WEBHOOK_TIMESTAMP",
-                f"Webhook timestamp expired or future skew exceeds tolerance ({int(age_seconds)}s outside -30s..300s window)",
-                request_id,
-                details={
-                    "age_seconds": age_seconds,
-                    "max_age_seconds": 300,
-                    "max_future_skew_seconds": 30,
-                },
+                exc.http_status, exc.code, exc.message, request_id, details=exc.details
             )
 
-        # 3. Compute and Verify HMAC-SHA256 Signature over RAW request bytes
-        # (§61). Real providers sign the exact bytes received (Stripe:
-        # `timestamp.raw_body`; Razorpay: `raw_body`). Re-serialized JSON
-        # must never be accepted: key order/spacing changes would make
-        # verification depend on a canonicalization the provider never used.
-        header_ts = headers.get("x-webhook-timestamp", "").strip()
-
-        candidate_byte_payloads: list[bytes] = []
-        if raw_body:
-            candidate_byte_payloads.append(raw_body)
-            if header_ts:
-                candidate_byte_payloads.append(f"{header_ts}.".encode() + raw_body)
-        else:
-            # No raw bytes captured (in-process callers must pass raw_body).
-            # Fail closed rather than verifying against re-serialized JSON.
-            return self._error_response(
-                400,
-                "INVALID_PAYLOAD",
-                "Raw webhook body bytes required for signature verification",
-                request_id,
-            )
-
-        received_sigs: list[str] = []
-        if "," in sig_header:
-            for part in sig_header.split(","):
-                part_s = part.strip()
-                if part_s.startswith("v1="):
-                    received_sigs.append(part_s[3:])
-                elif part_s.startswith("sha256="):
-                    received_sigs.append(part_s[7:])
-        else:
-            rec = sig_header
-            if rec.startswith("sha256="):
-                rec = rec[7:]
-            elif rec.startswith("v1="):
-                rec = rec[3:]
-            received_sigs.append(rec)
-
-        # Fail closed when no signing secret is configured: an absent key would let
-        # anyone forge provider webhooks (§61).
-        generic_secret = self.webhook_secret
-        if not generic_secret:
-            return self._error_response(
-                500,
-                "WEBHOOK_SECRET_NOT_CONFIGURED",
-                "Webhook signing secret is not configured; refusing to verify signatures",
-                request_id,
-            )
-        secret_bytes = generic_secret.encode("utf-8")
-        signature_valid = False
-        for cand_bytes in candidate_byte_payloads:
-            expected_sig = hmac.new(secret_bytes, cand_bytes, hashlib.sha256).hexdigest()
-            for r_sig in received_sigs:
-                if hmac.compare_digest(expected_sig, r_sig):
-                    signature_valid = True
-                    break
-            if signature_valid:
-                break
-
-        if not signature_valid:
-            return self._error_response(
-                401,
-                "INVALID_WEBHOOK_SIGNATURE",
-                "Webhook HMAC signature verification failed",
-                request_id,
-            )
-
-        # 4. Enforce Replay Protection via Global Event Registry & IdempotencyStore (§42, §61)
-        effective_tenant = (
-            headers.get("x-tenant-id", "").strip()
-            or str(body.get("tenant_id") or "").strip()
-            or tenant_id
-        )
-
-        event_id = str(
-            body.get("event_id") or headers.get("x-webhook-id") or body.get("id") or ""
-        ).strip()
-
-        if not event_id:
-            return self._error_response(
-                400,
-                "INVALID_PAYLOAD",
-                "Missing event_id in payload or X-Webhook-Id header",
-                request_id,
-            )
-
-        event_type = str(
-            body.get("event_type") or body.get("event") or body.get("type") or ""
-        ).strip()
-
-        if not event_type:
-            return self._error_response(
-                400,
-                "INVALID_PAYLOAD",
-                "Missing event_type in webhook payload",
-                request_id,
-            )
-
-        provider = str(body.get("provider") or "payment").strip().lower()
-        provider_account_id = str(
-            body.get("account_id") or headers.get("x-account-id") or ""
-        ).strip()
-        replay_key = f"webhook:{event_id}"
-        cache_key = f"{provider}:{provider_account_id}:{event_id}"
-        payload_hash = hashlib.sha256(raw_body).hexdigest()
-
-        with self._webhook_lock:
-            if cache_key in self._processed_webhook_events:
-                return self._error_response(
-                    409,
-                    "WEBHOOK_REPLAY_DETECTED",
-                    f"Webhook event '{event_id}' has already been processed",
-                    request_id,
-                    details={"event_id": event_id, "provider": provider, "replay_key": replay_key},
-                )
-
-            if effective_tenant:
-                existing_record = self.idempotency_store.get(effective_tenant, replay_key)
-                if existing_record is not None:
-                    self._processed_webhook_events.add(cache_key)
-                    return self._error_response(
-                        409,
-                        "WEBHOOK_REPLAY_DETECTED",
-                        f"Webhook event '{event_id}' has already been processed",
-                        request_id,
-                        details={
-                            "event_id": event_id,
-                            "provider": provider,
-                            "replay_key": replay_key,
-                        },
-                    )
-
-            claimed_event, is_new = self.webhook_event_repo.claim_event(
-                provider=provider,
-                provider_account_id=provider_account_id,
-                event_id=event_id,
-                payload_hash=payload_hash,
-                event_type=event_type,
-                trace_id=trace_id,
-            )
-            if not is_new:
-                self._processed_webhook_events.add(cache_key)
-                return self._error_response(
-                    409,
-                    "WEBHOOK_REPLAY_DETECTED",
-                    f"Webhook event '{event_id}' has already been processed",
-                    request_id,
-                    details={
-                        "event_id": event_id,
-                        "provider": provider,
-                        "replay_key": replay_key,
-                        "status": claimed_event.status.value,
-                    },
-                )
-
-            # 5. Dispatch to PaymentReconciler under lock
-            try:
-                reconcile_result = self.reconciler.reconcile_webhook_event(
-                    tenant_id=effective_tenant,
-                    event_type=event_type,
-                    payload=body,
-                    trace_id=trace_id,
-                )
-            except DomainError as err:
-                self.webhook_event_repo.save(claimed_event.mark_failed(err.code))
-                return self._error_response(
-                    400,
-                    err.code,
-                    str(err),
-                    request_id,
-                    details=getattr(err, "details", {}),
-                )
-            except Exception as err:
-                logger.exception("Webhook reconciliation failed: %s", err)
-                self.webhook_event_repo.save(claimed_event.mark_failed("RECONCILIATION_FAILED"))
-                return self._error_response(
-                    500,
-                    "RECONCILIATION_FAILED",
-                    "An unexpected error occurred during webhook reconciliation",
-                    request_id,
-                )
-
-            if reconcile_result.get("status") == "QUARANTINED":
-                self.webhook_event_repo.save(
-                    claimed_event.mark_quarantined("UNRESOLVED_WEBHOOK_TRANSACTION")
-                )
-                return self._error_response(
-                    422,
-                    "UNRESOLVED_WEBHOOK_TRANSACTION",
-                    "Unmapped or unresolvable webhook transaction",
-                    request_id,
-                    details=reconcile_result,
-                )
-
-            final_tenant = str(reconcile_result.get("tenant_id") or effective_tenant).strip()
-            if not final_tenant:
-                self.webhook_event_repo.save(claimed_event.mark_failed("MISSING_TENANT"))
-                return self._error_response(
-                    400,
-                    "INVALID_PAYLOAD",
-                    "Missing tenant identifier in headers or webhook payload",
-                    request_id,
-                )
-
-            # Mark processed in durable repository
-            entity_ref = str(
-                reconcile_result.get("attempt_id") or reconcile_result.get("order_id") or ""
-            )
-            self.webhook_event_repo.save(claimed_event.mark_processed(entity_reference=entity_ref))
-
-            # Save idempotency record to prevent future replay
-            self.idempotency_store.save(
-                final_tenant,
-                IdempotencyRecord(
-                    key=replay_key,
-                    tenant_id=final_tenant,
-                    operation_type="webhook",
-                    request_hash=payload_hash,
-                    result_data=reconcile_result,
-                ),
-            )
-            self._processed_webhook_events.add(cache_key)
-
-        return 200, reconcile_result
+        outcome = self.webhook_ingestion_service.ingest(verified, trace_id, request_id)
+        return outcome.http_status, outcome.body
 
     def _handle_razorpay_webhook(
         self,
@@ -1441,7 +1655,7 @@ class AgentPayApiApp:
         trace_id: str,
         raw_body: bytes | None = None,
     ) -> tuple[int, dict[str, Any]]:
-        """Process incoming Razorpay webhook with raw-body HMAC-SHA256 verification (§61)."""
+        """Process incoming Razorpay webhook with raw-body HMAC-SHA256 verification (ADR-0008)."""
         raw_bytes: bytes = b""
         if raw_body is not None:
             raw_bytes = raw_body
@@ -1452,263 +1666,20 @@ class AgentPayApiApp:
                 400, "INVALID_PAYLOAD", "Missing or invalid JSON payload", request_id
             )
 
-        # 1. Enforce X-Razorpay-Signature header
-        sig_header = headers.get("x-razorpay-signature", "").strip()
-        if not sig_header:
+        try:
+            verifier = self._get_razorpay_verifier()
+        except WebhookRejected as exc:
+            return self._error_response(exc.http_status, exc.code, exc.message, request_id)
+
+        try:
+            verified = verifier.verify(headers, raw_bytes)
+        except WebhookRejected as exc:
             return self._error_response(
-                401,
-                "INVALID_WEBHOOK_SIGNATURE",
-                "Missing or blank X-Razorpay-Signature header",
-                request_id,
+                exc.http_status, exc.code, exc.message, request_id, details=exc.details
             )
 
-        # 2. Cryptographic constant-time HMAC-SHA256 verification.
-        #    Fail closed when no signing secret is configured: verifying against an
-        #    absent/empty key would let anyone forge provider webhooks (§61).
-        razorpay_secret = self.razorpay_webhook_secret
-        if not razorpay_secret:
-            return self._error_response(
-                500,
-                "WEBHOOK_SECRET_NOT_CONFIGURED",
-                "Razorpay webhook signing secret is not configured; refusing to verify signatures",
-                request_id,
-            )
-        secret_candidates = (
-            [s.strip() for s in razorpay_secret.split(",") if s.strip()]
-            if "," in razorpay_secret
-            else [razorpay_secret]
-        )
-
-        signature_valid = False
-        for sec in secret_candidates:
-            expected_sig = hmac.new(sec.encode("utf-8"), raw_bytes, hashlib.sha256).hexdigest()
-            if hmac.compare_digest(expected_sig, sig_header):
-                signature_valid = True
-                break
-
-        if not signature_valid:
-            return self._error_response(
-                401,
-                "INVALID_WEBHOOK_SIGNATURE",
-                "Razorpay webhook HMAC signature verification failed",
-                request_id,
-            )
-
-        # 3. Parse JSON body
-        parsed_body = body
-        if parsed_body is None:
-            try:
-                parsed_body = json.loads(raw_bytes.decode("utf-8"))
-            except (json.JSONDecodeError, UnicodeDecodeError):
-                return self._error_response(
-                    400, "INVALID_PAYLOAD", "Malformed JSON payload", request_id
-                )
-
-        if not isinstance(parsed_body, dict):
-            return self._error_response(
-                400, "INVALID_PAYLOAD", "Webhook body must be a JSON object", request_id
-            )
-
-        # 4. Extract Event Metadata
-        event_id = str(
-            headers.get("x-razorpay-event-id")
-            or headers.get("x-webhook-id")
-            or parsed_body.get("event_id")
-            or parsed_body.get("id")
-            or ""
-        ).strip()
-
-        event_name = str(
-            parsed_body.get("event")
-            or parsed_body.get("event_type")
-            or parsed_body.get("type")
-            or ""
-        ).strip()
-        if not event_name:
-            return self._error_response(
-                400, "INVALID_PAYLOAD", "Missing event type in Razorpay webhook payload", request_id
-            )
-
-        type_mapping = {
-            "payment.captured": "payment.captured",
-            "payment.failed": "payment.failed",
-            "refund.processed": "payment.refunded",
-        }
-        canonical_event_type = type_mapping.get(event_name, event_name)
-
-        payload_entity = parsed_body.get("payload", {})
-        payment_entity = (
-            payload_entity.get("payment", {}).get("entity", {})
-            if isinstance(payload_entity, dict)
-            else {}
-        )
-        notes = payment_entity.get("notes", {}) if isinstance(payment_entity, dict) else {}
-
-        prov_payment_id = str(
-            payment_entity.get("id")
-            or parsed_body.get("provider_payment_id")
-            or parsed_body.get("id")
-            or ""
-        ).strip()
-        candidate_attempt = str(
-            notes.get("attempt_id")
-            or notes.get("payment_attempt_id")
-            or parsed_body.get("attempt_id")
-            or parsed_body.get("payment_id")
-            or ""
-        ).strip()
-
-        if not event_id:
-            event_id = (
-                f"rzp_{prov_payment_id}_{canonical_event_type}"
-                if prov_payment_id
-                else f"evt_rzp_{uuid.uuid4().hex[:12]}"
-            )
-
-        # 5. Replay Protection
-        prov_account_id = str(parsed_body.get("account_id") or "").strip()
-        payload_hash = hashlib.sha256(raw_bytes).hexdigest()
-        replay_key = f"webhook:razorpay:{event_id}"
-        cache_key = f"razorpay:{prov_account_id}:{event_id}"
-
-        with self._webhook_lock:
-            if cache_key in self._processed_webhook_events:
-                return self._error_response(
-                    409,
-                    "WEBHOOK_REPLAY_DETECTED",
-                    f"Razorpay webhook event '{event_id}' has already been processed",
-                    request_id,
-                    details={
-                        "event_id": event_id,
-                        "provider": "razorpay",
-                        "replay_key": replay_key,
-                    },
-                )
-
-            effective_tenant = (
-                headers.get("x-tenant-id", "").strip()
-                or str(notes.get("tenant_id") or parsed_body.get("tenant_id") or "").strip()
-                or tenant_id
-            )
-            if effective_tenant:
-                existing_record = self.idempotency_store.get(effective_tenant, replay_key)
-                if existing_record is not None:
-                    self._processed_webhook_events.add(cache_key)
-                    return self._error_response(
-                        409,
-                        "WEBHOOK_REPLAY_DETECTED",
-                        f"Razorpay webhook event '{event_id}' has already been processed",
-                        request_id,
-                        details={
-                            "event_id": event_id,
-                            "provider": "razorpay",
-                            "replay_key": replay_key,
-                        },
-                    )
-
-            claimed_event, is_new = self.webhook_event_repo.claim_event(
-                provider="razorpay",
-                provider_account_id=prov_account_id,
-                event_id=event_id,
-                payload_hash=payload_hash,
-                event_type=canonical_event_type,
-                trace_id=trace_id,
-            )
-            if not is_new:
-                self._processed_webhook_events.add(cache_key)
-                return self._error_response(
-                    409,
-                    "WEBHOOK_REPLAY_DETECTED",
-                    f"Razorpay webhook event '{event_id}' has already been processed",
-                    request_id,
-                    details={
-                        "event_id": event_id,
-                        "provider": "razorpay",
-                        "replay_key": replay_key,
-                        "status": claimed_event.status.value,
-                    },
-                )
-
-            # 6. Normalize payload for Reconciler
-            reconcile_payload = {
-                **parsed_body,
-                "provider": "razorpay",
-                "provider_payment_id": prov_payment_id,
-                "attempt_id": candidate_attempt,
-                "tenant_id": effective_tenant,
-                "event_type": canonical_event_type,
-                "data": {
-                    "provider_payment_id": prov_payment_id,
-                    "amount": (
-                        payment_entity.get("amount")
-                        if payment_entity.get("amount") is not None
-                        else parsed_body.get("amount")
-                    ),
-                    "currency": (
-                        payment_entity.get("currency") or parsed_body.get("currency") or "INR"
-                    ).upper(),
-                    "status": payment_entity.get("status") or parsed_body.get("status"),
-                    "error_description": payment_entity.get("error_description"),
-                    "reason": payment_entity.get("error_description"),
-                },
-            }
-
-            try:
-                reconcile_result = self.reconciler.reconcile_webhook_event(
-                    tenant_id=effective_tenant,
-                    event_type=canonical_event_type,
-                    payload=reconcile_payload,
-                    trace_id=trace_id,
-                )
-            except DomainError as err:
-                self.webhook_event_repo.save(claimed_event.mark_failed(err.code))
-                return self._error_response(
-                    400,
-                    err.code,
-                    str(err),
-                    request_id,
-                    details=getattr(err, "details", {}),
-                )
-            except Exception as err:
-                logger.exception("Razorpay webhook reconciliation failed: %s", err)
-                self.webhook_event_repo.save(claimed_event.mark_failed("RECONCILIATION_FAILED"))
-                return self._error_response(
-                    500,
-                    "RECONCILIATION_FAILED",
-                    "An unexpected error occurred during webhook reconciliation",
-                    request_id,
-                )
-
-            if reconcile_result.get("status") == "QUARANTINED":
-                self.webhook_event_repo.save(
-                    claimed_event.mark_quarantined("UNRESOLVED_WEBHOOK_TRANSACTION")
-                )
-                return self._error_response(
-                    422,
-                    "UNRESOLVED_WEBHOOK_TRANSACTION",
-                    "Unmapped or unresolvable webhook transaction",
-                    request_id,
-                    details=reconcile_result,
-                )
-
-            entity_ref = str(reconcile_result.get("attempt_id") or "")
-            self.webhook_event_repo.save(claimed_event.mark_processed(entity_reference=entity_ref))
-
-            final_tenant = str(reconcile_result.get("tenant_id") or effective_tenant).strip()
-            if final_tenant:
-                self.idempotency_store.save(
-                    final_tenant,
-                    IdempotencyRecord(
-                        key=replay_key,
-                        tenant_id=final_tenant,
-                        operation_type="webhook",
-                        request_hash=payload_hash,
-                        result_data=reconcile_result,
-                    ),
-                )
-            self._processed_webhook_events.add(cache_key)
-
-        return 200, reconcile_result
+        outcome = self.webhook_ingestion_service.ingest(verified, trace_id, request_id)
+        return outcome.http_status, outcome.body
 
     def _handle_stripe_webhook(
         self,
@@ -1719,7 +1690,7 @@ class AgentPayApiApp:
         trace_id: str,
         raw_body: bytes | None = None,
     ) -> tuple[int, dict[str, Any]]:
-        """Process incoming Stripe webhook with timestamped Stripe-Signature HMAC-SHA256 verification (§61)."""
+        """Process incoming Stripe webhook with HMAC-SHA256 signature verification (ADR-0008)."""
         raw_bytes: bytes = b""
         if raw_body is not None:
             raw_bytes = raw_body
@@ -1730,298 +1701,20 @@ class AgentPayApiApp:
                 400, "INVALID_PAYLOAD", "Missing or invalid JSON payload", request_id
             )
 
-        # 1. Enforce Stripe-Signature header
-        sig_header = headers.get("stripe-signature", "").strip()
-        if not sig_header:
-            return self._error_response(
-                401,
-                "INVALID_WEBHOOK_SIGNATURE",
-                "Missing or blank Stripe-Signature header",
-                request_id,
-            )
-
-        # 2. Parse Stripe-Signature components (t=..., v1=...)
-        parts = sig_header.split(",")
-        ts_str: str | None = None
-        signatures: list[str] = []
-        for part in parts:
-            item = part.strip()
-            if item.startswith("t="):
-                ts_str = item[2:]
-            elif item.startswith("v1="):
-                signatures.append(item[3:])
-
-        if not ts_str or not signatures:
-            return self._error_response(
-                401,
-                "INVALID_WEBHOOK_SIGNATURE",
-                "Invalid Stripe-Signature header format; must contain t= and v1=",
-                request_id,
-            )
-
-        # 3. Enforce Timestamp Window (300s max past age, 30s max future skew)
         try:
-            ts_val = int(ts_str)
-        except ValueError:
+            verifier = self._get_stripe_verifier()
+        except WebhookRejected as exc:
+            return self._error_response(exc.http_status, exc.code, exc.message, request_id)
+
+        try:
+            verified = verifier.verify(headers, raw_bytes)
+        except WebhookRejected as exc:
             return self._error_response(
-                400,
-                "INVALID_WEBHOOK_TIMESTAMP",
-                f"Unparseable Stripe timestamp '{ts_str}'",
-                request_id,
+                exc.http_status, exc.code, exc.message, request_id, details=exc.details
             )
 
-        age_seconds = time.time() - ts_val
-        if age_seconds > 300.0 or age_seconds < -30.0:
-            return self._error_response(
-                401,
-                "EXPIRED_WEBHOOK_TIMESTAMP",
-                f"Stripe webhook timestamp expired or future skew exceeds tolerance ({int(age_seconds)}s outside -30s..300s window)",
-                request_id,
-                details={
-                    "age_seconds": age_seconds,
-                    "max_age_seconds": 300,
-                    "max_future_skew_seconds": 30,
-                },
-            )
-
-        # 4. Cryptographic constant-time HMAC-SHA256 verification.
-        #    Fail closed when no signing secret is configured (§61).
-        signed_payload = f"{ts_val}.".encode() + raw_bytes
-        stripe_secret = self.stripe_webhook_secret
-        if not stripe_secret:
-            return self._error_response(
-                500,
-                "WEBHOOK_SECRET_NOT_CONFIGURED",
-                "Stripe webhook signing secret is not configured; refusing to verify signatures",
-                request_id,
-            )
-        secret_candidates = (
-            [s.strip() for s in stripe_secret.split(",") if s.strip()]
-            if "," in stripe_secret
-            else [stripe_secret]
-        )
-
-        signature_valid = False
-        for sec in secret_candidates:
-            expected_sig = hmac.new(sec.encode("utf-8"), signed_payload, hashlib.sha256).hexdigest()
-            for sig in signatures:
-                if hmac.compare_digest(expected_sig, sig):
-                    signature_valid = True
-                    break
-            if signature_valid:
-                break
-
-        if not signature_valid:
-            return self._error_response(
-                401,
-                "INVALID_WEBHOOK_SIGNATURE",
-                "Stripe webhook HMAC signature verification failed",
-                request_id,
-            )
-
-        # 5. Parse JSON body
-        parsed_body = body
-        if parsed_body is None:
-            try:
-                parsed_body = json.loads(raw_bytes.decode("utf-8"))
-            except (json.JSONDecodeError, UnicodeDecodeError):
-                return self._error_response(
-                    400, "INVALID_PAYLOAD", "Malformed JSON payload", request_id
-                )
-
-        if not isinstance(parsed_body, dict):
-            return self._error_response(
-                400, "INVALID_PAYLOAD", "Webhook body must be a JSON object", request_id
-            )
-
-        # 6. Extract Event Metadata
-        event_id = str(
-            headers.get("x-stripe-event-id")
-            or headers.get("x-webhook-id")
-            or parsed_body.get("id")
-            or parsed_body.get("event_id")
-            or ""
-        ).strip()
-
-        event_name = str(
-            parsed_body.get("type")
-            or parsed_body.get("event_type")
-            or parsed_body.get("event")
-            or ""
-        ).strip()
-        if not event_name:
-            return self._error_response(
-                400, "INVALID_PAYLOAD", "Missing event type in Stripe webhook payload", request_id
-            )
-
-        type_mapping = {
-            "payment_intent.succeeded": "payment.captured",
-            "payment_intent.payment_failed": "payment.failed",
-            "charge.refunded": "payment.refunded",
-        }
-        canonical_event_type = type_mapping.get(event_name, event_name)
-
-        raw_data = parsed_body.get("data")
-        data_dict: dict[str, Any] = raw_data if isinstance(raw_data, dict) else {}
-        raw_obj = data_dict.get("object")
-        obj: dict[str, Any] = raw_obj if isinstance(raw_obj, dict) else {}
-        raw_meta = obj.get("metadata")
-        metadata: dict[str, Any] = raw_meta if isinstance(raw_meta, dict) else {}
-
-        prov_payment_id = str(obj.get("id") or parsed_body.get("provider_payment_id") or "").strip()
-        candidate_attempt = str(
-            metadata.get("attempt_id")
-            or obj.get("metadata_attempt_id")
-            or parsed_body.get("attempt_id")
-            or parsed_body.get("payment_id")
-            or ""
-        ).strip()
-
-        if not event_id:
-            event_id = f"evt_stripe_{uuid.uuid4().hex[:12]}"
-
-        # 7. Replay Protection
-        prov_account_id = str(parsed_body.get("account") or "").strip()
-        payload_hash = hashlib.sha256(signed_payload).hexdigest()
-        replay_key = f"webhook:stripe:{event_id}"
-        cache_key = f"stripe:{prov_account_id}:{event_id}"
-
-        with self._webhook_lock:
-            if cache_key in self._processed_webhook_events:
-                return self._error_response(
-                    409,
-                    "WEBHOOK_REPLAY_DETECTED",
-                    f"Stripe webhook event '{event_id}' has already been processed",
-                    request_id,
-                    details={"event_id": event_id, "provider": "stripe", "replay_key": replay_key},
-                )
-
-            effective_tenant = (
-                headers.get("x-tenant-id", "").strip()
-                or str(metadata.get("tenant_id") or parsed_body.get("tenant_id") or "").strip()
-                or tenant_id
-            )
-            if effective_tenant:
-                existing_record = self.idempotency_store.get(effective_tenant, replay_key)
-                if existing_record is not None:
-                    self._processed_webhook_events.add(cache_key)
-                    return self._error_response(
-                        409,
-                        "WEBHOOK_REPLAY_DETECTED",
-                        f"Stripe webhook event '{event_id}' has already been processed",
-                        request_id,
-                        details={
-                            "event_id": event_id,
-                            "provider": "stripe",
-                            "replay_key": replay_key,
-                        },
-                    )
-
-            claimed_event, is_new = self.webhook_event_repo.claim_event(
-                provider="stripe",
-                provider_account_id=prov_account_id,
-                event_id=event_id,
-                payload_hash=payload_hash,
-                event_type=canonical_event_type,
-                trace_id=trace_id,
-            )
-            if not is_new:
-                self._processed_webhook_events.add(cache_key)
-                return self._error_response(
-                    409,
-                    "WEBHOOK_REPLAY_DETECTED",
-                    f"Stripe webhook event '{event_id}' has already been processed",
-                    request_id,
-                    details={
-                        "event_id": event_id,
-                        "provider": "stripe",
-                        "replay_key": replay_key,
-                        "status": claimed_event.status.value,
-                    },
-                )
-
-            # 8. Normalize payload for Reconciler
-            raw_last_err = obj.get("last_payment_error")
-            last_err: dict[str, Any] = raw_last_err if isinstance(raw_last_err, dict) else {}
-            failure_msg = last_err.get("message")
-
-            reconcile_payload = {
-                **parsed_body,
-                "provider": "stripe",
-                "provider_payment_id": prov_payment_id,
-                "attempt_id": candidate_attempt,
-                "tenant_id": effective_tenant,
-                "event_type": canonical_event_type,
-                "data": {
-                    "provider_payment_id": prov_payment_id,
-                    "amount": obj.get("amount")
-                    if obj.get("amount") is not None
-                    else parsed_body.get("amount"),
-                    "currency": (
-                        obj.get("currency") or parsed_body.get("currency") or "INR"
-                    ).upper(),
-                    "status": obj.get("status") or parsed_body.get("status"),
-                    "failure_reason": failure_msg,
-                    "reason": failure_msg,
-                },
-            }
-
-            try:
-                reconcile_result = self.reconciler.reconcile_webhook_event(
-                    tenant_id=effective_tenant,
-                    event_type=canonical_event_type,
-                    payload=reconcile_payload,
-                    trace_id=trace_id,
-                )
-            except DomainError as err:
-                self.webhook_event_repo.save(claimed_event.mark_failed(err.code))
-                return self._error_response(
-                    400,
-                    err.code,
-                    str(err),
-                    request_id,
-                    details=getattr(err, "details", {}),
-                )
-            except Exception as err:
-                logger.exception("Stripe webhook reconciliation failed: %s", err)
-                self.webhook_event_repo.save(claimed_event.mark_failed("RECONCILIATION_FAILED"))
-                return self._error_response(
-                    500,
-                    "RECONCILIATION_FAILED",
-                    "An unexpected error occurred during webhook reconciliation",
-                    request_id,
-                )
-
-            if reconcile_result.get("status") == "QUARANTINED":
-                self.webhook_event_repo.save(
-                    claimed_event.mark_quarantined("UNRESOLVED_WEBHOOK_TRANSACTION")
-                )
-                return self._error_response(
-                    422,
-                    "UNRESOLVED_WEBHOOK_TRANSACTION",
-                    "Unmapped or unresolvable webhook transaction",
-                    request_id,
-                    details=reconcile_result,
-                )
-
-            entity_ref = str(reconcile_result.get("attempt_id") or "")
-            self.webhook_event_repo.save(claimed_event.mark_processed(entity_reference=entity_ref))
-
-            final_tenant = str(reconcile_result.get("tenant_id") or effective_tenant).strip()
-            if final_tenant:
-                self.idempotency_store.save(
-                    final_tenant,
-                    IdempotencyRecord(
-                        key=replay_key,
-                        tenant_id=final_tenant,
-                        operation_type="webhook",
-                        request_hash=payload_hash,
-                        result_data=reconcile_result,
-                    ),
-                )
-            self._processed_webhook_events.add(cache_key)
-
-        return 200, reconcile_result
+        outcome = self.webhook_ingestion_service.ingest(verified, trace_id, request_id)
+        return outcome.http_status, outcome.body
 
     def _dispatch(
         self,
@@ -2033,12 +1726,14 @@ class AgentPayApiApp:
         tenant_id: str,
         trace_id: str = "",
         raw_body: bytes | None = None,
+        *,
+        peer_address: str | None = None,
     ) -> tuple[int, dict[str, Any]]:
         # Normalize path: strip query string and trailing slashes (§13)
         path, _, query_string = path.partition("?")
         path = path.rstrip("/") or "/"
 
-        # Guard against non-object JSON bodies on mutating routes (§13, B-API-01)
+        # Guard against non-object JSON bodies on mutating routes (§13, B-API-01, Req 10.2)
         if method in ("POST", "PUT", "PATCH") and body is not None and not isinstance(body, dict):
             if path in (
                 "/api/v1/webhooks/payments",
@@ -2056,11 +1751,77 @@ class AgentPayApiApp:
                 details={"received_type": type(body).__name__},
             )
 
+        # Authenticate if caller supplied credentials on any protected route
+        has_auth = bool(headers.get("authorization") or headers.get("x-api-key"))
+        if (
+            has_auth
+            and path
+            not in (
+                "/api/v1/health",
+                "/api/v1/ready",
+                "/ready",
+                "/api/v1/metrics",
+                "/api/v1/security/sbom",
+                "/openapi.json",
+                "/.well-known/agent-commerce",
+                "/.well-known/agent-capability.json",
+                "/.well-known/agent-configuration",
+            )
+            and not path.startswith("/api/v1/webhooks/")
+        ):
+            cred_early, auth_err_early = self._authenticate_request(
+                headers, request_id, peer_address=peer_address, method=method, url=path
+            )
+            if auth_err_early is not None:
+                return auth_err_early
+            # Reject non-operators probing emergency namespace (§21, §67, B-PAUSE-01)
+            if (
+                path.startswith("/api/v1/emergency/")
+                and cred_early is not None
+                and not cred_early.is_operator_or_admin()
+            ):
+                return self._error_response(
+                    403,
+                    "UNAUTHORIZED_OPERATOR",
+                    "Emergency control routes require AGENT_OPERATOR or ADMIN role",
+                    request_id,
+                    details={
+                        "principal_id": cred_early.principal_id,
+                        "role": cred_early.role.value if cred_early.role else None,
+                        "required_roles": ["ADMIN", "AGENT_OPERATOR"],
+                    },
+                )
+
+        # Route Table Gating & Method Enforcement (§12, Req 10.3, 15.5, F-11)
+        route_match = ROUTES.match(method, path)
+        if route_match.status == RouteMatchStatus.NOT_FOUND:
+            return self._error_response(
+                404, "ENDPOINT_NOT_FOUND", f"Cannot {method} {path}", request_id
+            )
+        if route_match.status == RouteMatchStatus.METHOD_NOT_ALLOWED:
+            allowed = sorted(route_match.allowed_methods)
+            allowed_str = ", ".join(allowed)
+            return self._error_response(
+                405,
+                "METHOD_NOT_ALLOWED",
+                f"Method {method} not allowed for {path}. Permitted: {allowed_str}",
+                request_id,
+                details={"allowed_methods": allowed},
+                headers={"allow": allowed_str},
+            )
+
+        # 1a. Readiness check (§14, Requirements 14.2, 14.3, Property 19)
+        if path in ("/api/v1/ready", "/ready") and method == "GET":
+            report = self.readiness_service.check_readiness()
+            if report.ready:
+                return 200, {"status": "READY", "checks": report.checks}
+            return 503, {"status": "NOT_READY", "failed_checks": report.failed_checks}
+
         # 1. Health check
         if path == "/api/v1/health" and method == "GET":
             resp: dict[str, Any] = {
                 "status": "healthy",
-                "emergency_paused": self._emergency_paused,
+                "emergency_paused": self.is_emergency_paused,
                 "version": "1.0.0-mvp",
             }
             if self.config is not None:
@@ -2069,29 +1830,12 @@ class AgentPayApiApp:
                 resp["decision_engine"] = self.config.decision_engine.value
             return 200, resp
 
-        # 1a. System Configuration Diagnostics (§13, AP-005)
-        if path == "/api/v1/system/config" and method == "GET":
-            if self.config is not None:
-                return 200, self.config.safe_summary()
-            return 200, {
-                "environment": "local",
-                "payment_provider": "mock",
-                "decision_engine": "mock",
-                "persistence": "in_memory",
-                "demo_data_seeded": True,
-                "require_observability_auth": False,
-                "capabilities": {
-                    "payments_live": False,
-                    "razorpay_configured": False,
-                    "stripe_configured": False,
-                    "model_gateway_enabled": False,
-                },
-            }
-
         # 1b. Observability Metrics (§47, B-OBS-01)
         if path == "/api/v1/metrics" and method == "GET":
             if self.require_observability_auth:
-                cred, auth_err = self._authenticate_request(headers, request_id)
+                cred, auth_err = self._authenticate_request(
+                    headers, request_id, peer_address=peer_address, method=method, url=path
+                )
                 if auth_err is not None or cred is None:
                     return (
                         auth_err
@@ -2116,7 +1860,9 @@ class AgentPayApiApp:
                         },
                     )
             elif headers.get("authorization") or headers.get("x-api-key"):
-                _, auth_err = self._authenticate_request(headers, request_id)
+                _, auth_err = self._authenticate_request(
+                    headers, request_id, peer_address=peer_address, method=method, url=path
+                )
                 if auth_err is not None:
                     return auth_err
 
@@ -2131,7 +1877,9 @@ class AgentPayApiApp:
         # 1c. Supply Chain Security SBOM & Provenance (§57, §130, B-OBS-01)
         if path == "/api/v1/security/sbom" and method == "GET":
             if self.require_observability_auth:
-                cred, auth_err = self._authenticate_request(headers, request_id)
+                cred, auth_err = self._authenticate_request(
+                    headers, request_id, peer_address=peer_address, method=method, url=path
+                )
                 if auth_err is not None or cred is None:
                     return (
                         auth_err
@@ -2156,7 +1904,9 @@ class AgentPayApiApp:
                         },
                     )
             elif headers.get("authorization") or headers.get("x-api-key"):
-                _, auth_err = self._authenticate_request(headers, request_id)
+                _, auth_err = self._authenticate_request(
+                    headers, request_id, peer_address=peer_address, method=method, url=path
+                )
                 if auth_err is not None:
                     return auth_err
 
@@ -2166,52 +1916,7 @@ class AgentPayApiApp:
 
         # 2. OpenAPI Specification
         if path == "/openapi.json" and method == "GET":
-            return 200, {
-                "openapi": "3.2.0",
-                "info": {"title": "AgentPay API", "version": "1.0.0"},
-                "paths": {
-                    "/api/v1/actions": {"post": {"summary": "Submit ActionRequest"}},
-                    "/agent/catalog": {"get": {"summary": "Agent Catalog Discovery"}},
-                    "/agent/carts": {"post": {"summary": "Create Shopping Cart"}},
-                    "/agent/carts/{cart_id}": {"get": {"summary": "Read Shopping Cart"}},
-                    "/agent/carts/{cart_id}/items": {"post": {"summary": "Add Cart Item"}},
-                    "/agent/carts/{cart_id}/items/remove": {
-                        "post": {"summary": "Remove Cart Item"}
-                    },
-                    "/agent/checkout": {"post": {"summary": "Execute Cart Checkout"}},
-                    "/.well-known/agent-commerce": {
-                        "get": {"summary": "Agent Commerce Capability Discovery"}
-                    },
-                    "/.well-known/agent-capability.json": {
-                        "get": {"summary": "Agent Capability Discovery"}
-                    },
-                    "/api/v1/emergency/pause": {"post": {"summary": "Kill Switch Pause"}},
-                    "/api/v1/tools/{tool_name}/invoke": {
-                        "post": {"summary": "Invoke Registered Tool"}
-                    },
-                    "/agent/tools/{tool_name}/execute": {
-                        "post": {"summary": "Execute Registered Tool"}
-                    },
-                    "/api/v1/protocols/acp/checkout": {"post": {"summary": "ACP Checkout"}},
-                    "/api/v1/protocols/ap2/mandates": {
-                        "post": {"summary": "AP2 Mandate Settlement"}
-                    },
-                    "/api/v1/protocols/uap/rpc": {"post": {"summary": "UAP JSON-RPC Invocation"}},
-                    "/api/v1/protocols/x402/pay": {
-                        "post": {"summary": "x402 Challenge Settlement"}
-                    },
-                    "/api/v1/webhooks/payments": {
-                        "post": {"summary": "Payment Provider Webhook Ingestion"}
-                    },
-                    "/api/v1/webhooks/razorpay": {
-                        "post": {"summary": "Razorpay Webhook Ingestion"}
-                    },
-                    "/api/v1/webhooks/stripe": {"post": {"summary": "Stripe Webhook Ingestion"}},
-                    "/api/v1/security/sbom": {
-                        "get": {"summary": "CycloneDX 1.5 SBOM & SLSA Provenance"}
-                    },
-                },
-            }
+            return 200, get_openapi_spec()
 
         # 2.5 Webhook Ingestion (§61) - Dedicated unauthenticated/signature-verified routes!
         if path == "/api/v1/webhooks/payments" and method == "POST":
@@ -2230,8 +1935,21 @@ class AgentPayApiApp:
             )
 
         # Public machine-readable discovery. Tenant-scoped commerce routes remain gated.
-        if path in ("/.well-known/agent-commerce", "/.well-known/agent-capability.json"):
+        if path in (
+            "/.well-known/agent-commerce",
+            "/.well-known/agent-capability.json",
+            "/.well-known/agent-configuration",
+            "/.well-known/agent-configuration",
+        ):
             provider = self.config.payment_provider.value if self.config is not None else "mock"
+            configured_currencies = (
+                list(self.config.supported_currencies)
+                if self.config is not None
+                else ["INR", "USD", "EUR", "GBP"]
+            )
+            valid_currencies = [
+                c.upper() for c in configured_currencies if CurrencyRegistry.is_supported(c.upper())
+            ]
             return 200, {
                 "name": "AgentPay",
                 "version": "1.0",
@@ -2248,19 +1966,59 @@ class AgentPayApiApp:
                 },
                 "payments": {
                     "provider": "razorpay" if "razorpay" in provider else provider,
-                    "mode": (
-                        "sandbox"
-                        if self.config is not None and self.config.environment.value == "sandbox"
-                        else "mock"
-                    ),
-                    "currency": "INR",
-                    "minor_unit": "paise",
+                    "mode": provider,
                 },
-                "protocols": ["ACP", "AP2", "UAP", "x402"],
+                "currencies": valid_currencies,
+                "protocols": [
+                    {
+                        "name": "ACP",
+                        "conformance_level": "adapter prototype",
+                        "spec_version": "2026-04-17",
+                        "spec_url": "https://github.com/agentic-commerce-protocol/agentic-commerce-protocol",
+                    },
+                    {
+                        "name": "AP2",
+                        "conformance_level": "adapter prototype",
+                        "spec_version": "v0.2",
+                        "spec_url": "https://github.com/google-agentic-commerce/AP2",
+                    },
+                    {
+                        "name": "x402",
+                        "conformance_level": "adapter prototype",
+                        "spec_version": "2",
+                        "spec_url": "https://github.com/x402-foundation/x402",
+                    },
+                    {
+                        "name": "UAP",
+                        "conformance_level": "experimental internal format",
+                        "spec_version": "agentpay-internal",
+                        "spec_url": "https://agentpay.dev/protocols/uap",
+                    },
+                ],
+                "legacy_routes": [
+                    {
+                        "path": "/api/v1/protocols/acp/checkout",
+                        "conformance_level": "experimental internal format",
+                    },
+                    {
+                        "path": "/api/v1/protocols/ap2/mandates",
+                        "conformance_level": "experimental internal format",
+                    },
+                    {
+                        "path": "/api/v1/protocols/uap/rpc",
+                        "conformance_level": "experimental internal format",
+                    },
+                    {
+                        "path": "/api/v1/protocols/x402/pay",
+                        "conformance_level": "experimental internal format",
+                    },
+                ],
             }
 
         # --- AUTHENTICATION ENFORCEMENT (§14) ---
-        cred, auth_err = self._authenticate_request(headers, request_id)
+        cred, auth_err = self._authenticate_request(
+            headers, request_id, peer_address=peer_address, method=method, url=path
+        )
         if auth_err is not None or cred is None:
             return (
                 auth_err
@@ -2269,6 +2027,68 @@ class AgentPayApiApp:
                     401, "UNAUTHENTICATED", "Authentication required", request_id
                 )
             )
+
+        # Reject body identity mismatch against token claims (Req 12.7, Property 16)
+        if cred.validated_principal is not None and isinstance(body, dict):
+            p = cred.validated_principal
+            bt = body.get("tenant_id")
+            ba = body.get("agent_id")
+            bp = body.get("principal_id")
+            if bt is not None and bt != p.tenant_id:
+                return self._error_response(
+                    403,
+                    "IDENTITY_MISMATCH",
+                    f"Body tenant_id '{bt}' does not match token claim '{p.tenant_id}'",
+                    request_id,
+                    details={"token_tenant_id": p.tenant_id, "body_tenant_id": bt},
+                )
+            if ba is not None and p.agent_id is not None and ba != p.agent_id:
+                return self._error_response(
+                    403,
+                    "IDENTITY_MISMATCH",
+                    f"Body agent_id '{ba}' does not match token claim '{p.agent_id}'",
+                    request_id,
+                    details={"token_agent_id": p.agent_id, "body_agent_id": ba},
+                )
+            if bp is not None and p.principal_id and bp != p.principal_id:
+                return self._error_response(
+                    403,
+                    "IDENTITY_MISMATCH",
+                    f"Body principal_id '{bp}' does not match token claim '{p.principal_id}'",
+                    request_id,
+                    details={"token_principal_id": p.principal_id, "body_principal_id": bp},
+                )
+
+        # 1a. System Configuration Diagnostics (§13, AP-005, F-21)
+        if path == "/api/v1/system/config" and method == "GET":
+            if not cred.is_operator_or_admin():
+                return self._error_response(
+                    403,
+                    "FORBIDDEN",
+                    "System configuration requires AGENT_OPERATOR or ADMIN role",
+                    request_id,
+                    details={
+                        "principal_id": cred.principal_id,
+                        "role": cred.role.value if cred.role else None,
+                        "required_roles": ["ADMIN", "AGENT_OPERATOR"],
+                    },
+                )
+            if self.config is not None:
+                return 200, self.config.safe_summary()
+            return 200, {
+                "environment": "local",
+                "payment_provider": "mock",
+                "decision_engine": "mock",
+                "persistence": "in_memory",
+                "demo_data_seeded": True,
+                "require_observability_auth": False,
+                "capabilities": {
+                    "payments_live": False,
+                    "razorpay_configured": False,
+                    "stripe_configured": False,
+                    "model_gateway_enabled": False,
+                },
+            }
 
         # 3. Emergency Status & Controls (§21, §67, B-PAUSE-01)
         # Platform-level operator controls operate cluster-wide; require AGENT_OPERATOR or ADMIN role
@@ -2287,12 +2107,7 @@ class AgentPayApiApp:
                 )
 
             if path == "/api/v1/emergency/status" and method == "GET":
-                return 200, {
-                    "paused": self.is_emergency_paused,
-                    "emergency_paused": self.is_emergency_paused,
-                    "scopes": sorted(self._paused_scopes),
-                    "metadata": self._pause_metadata,
-                }
+                return 200, self.get_emergency_status()
 
             if path == "/api/v1/emergency/pause" and method == "POST":
                 req_data = body if isinstance(body, dict) else {}
@@ -2355,12 +2170,13 @@ class AgentPayApiApp:
 
                 reason = str(req_data.get("reason", "Manual emergency pause"))
                 self.pause_emergency(operator_id=operator_id, reason=reason, scope=scope)
+                status = self.get_emergency_status()
                 return 200, {
                     "status": "PAUSED",
-                    "paused": True,
-                    "emergency_paused": True,
-                    "scopes": sorted(self._paused_scopes),
-                    "metadata": self._pause_metadata,
+                    "paused": status["paused"],
+                    "emergency_paused": status["emergency_paused"],
+                    "scopes": status["scopes"],
+                    "metadata": status["metadata"],
                 }
 
             if path == "/api/v1/emergency/resume" and method == "POST":
@@ -2423,22 +2239,33 @@ class AgentPayApiApp:
                         scope = f"tenant:{cred.tenant_id}"
 
                 self.resume_emergency(operator_id=operator_id, scope=scope)
-                is_still_paused = self.is_emergency_paused
+                status = self.get_emergency_status()
+                is_still_paused = status["paused"]
                 return 200, {
                     "status": "PAUSED" if is_still_paused else "ACTIVE",
                     "paused": is_still_paused,
                     "emergency_paused": is_still_paused,
-                    "scopes": sorted(self._paused_scopes),
-                    "metadata": self._pause_metadata,
+                    "scopes": status["scopes"],
+                    "metadata": status["metadata"],
                 }
 
             return self._error_response(
                 404, "ENDPOINT_NOT_FOUND", f"Cannot {method} {path}", request_id
             )
 
-        # --- TENANT BINDING ENFORCEMENT FOR TENANT-SCOPED ROUTES (§49, §50) ---
-        if not tenant_id and path.startswith("/api/v1/protocols/"):
-            tenant_id = self._extract_protocol_tenant(path, body)
+        # --- TENANT BINDING ENFORCEMENT FOR TENANT-SCOPED ROUTES (§49, §50, ADR-0016) ---
+        is_new_protocol_route = (
+            path == "/api/v1/acp/checkout_sessions"
+            or path.startswith("/api/v1/acp/checkout_sessions/")
+            or path == "/api/v1/protocols/acp/checkout_sessions"
+            or path.startswith("/api/v1/protocols/acp/checkout_sessions/")
+            or path.startswith("/api/v1/protocols/ap2/v0.2/")
+        )
+        if not tenant_id:
+            if is_new_protocol_route:
+                tenant_id = cred.tenant_id
+            elif path.startswith("/api/v1/protocols/") or path.startswith("/api/v1/acp/"):
+                tenant_id = self._extract_protocol_tenant(path, body) or cred.tenant_id
 
         if not tenant_id:
             if self.config and self.config.is_production_like:
@@ -2484,7 +2311,7 @@ class AgentPayApiApp:
         # 5. Agent Catalog endpoints (§38)
         if path == "/agent/catalog" and method == "GET":
             if self.abuse_detector is not None:
-                client_ip = self._extract_client_ip(headers)
+                client_ip = self._extract_client_ip(headers, peer_address=peer_address)
                 sec_event = self.abuse_detector.record_catalog_query(
                     tenant_id=tenant_id, client_ip=client_ip
                 )
@@ -2797,7 +2624,7 @@ class AgentPayApiApp:
                 404, "ENDPOINT_NOT_FOUND", f"Cannot {method} {path}", request_id
             )
 
-        if path == "/agent/checkout" and method == "POST":
+        if path in ("/agent/checkout", "/api/v1/agent/checkout") and method == "POST":
             if self.is_emergency_paused_for(tenant_id):
                 return self._error_response(
                     503,
@@ -2891,6 +2718,7 @@ class AgentPayApiApp:
                 authorization_mode=AuthorizationMode.AUTONOMOUS,
             )
 
+            set_log_action_id(action.action_id)
             approval_id = req.get("approval_id")
 
             try:
@@ -2910,6 +2738,10 @@ class AgentPayApiApp:
                         idempotency_key=req.get("idempotency_key"),
                         trace_id=trace_id,
                     )
+                if cart_res.payment is not None:
+                    set_log_payment_id(cart_res.payment.attempt_id)
+                if cart_res.orders:
+                    set_log_order_id(cart_res.orders[0].order_id)
             except ApprovalAlreadyConsumedError as err:
                 return self._error_response(409, "APPROVAL_ALREADY_CONSUMED", str(err), request_id)
             except ApprovalBindingMismatchError as err:
@@ -2922,10 +2754,29 @@ class AgentPayApiApp:
                 )
             except InsufficientInventoryError as err:
                 return self._error_response(409, "INSUFFICIENT_INVENTORY", str(err), request_id)
+            except CheckoutInProgressError as err:
+                return self._error_response(409, "CHECKOUT_IN_PROGRESS", str(err), request_id)
+            except DependencyUnavailableError as err:
+                return self._error_response(503, "DEPENDENCY_UNAVAILABLE", str(err), request_id)
             except IdempotencyConflictError as err:
                 return self._error_response(409, "IDEMPOTENCY_CONFLICT", str(err), request_id)
             except DomainError as err:
                 return self._error_response(400, err.code, str(err), request_id)
+
+            if (
+                cart_res.status == ActionStatus.FAILED
+                and cart_res.rejection_reason
+                and (
+                    "already in progress" in cart_res.rejection_reason
+                    or "not ACTIVE" in cart_res.rejection_reason
+                )
+            ):
+                return self._error_response(
+                    409,
+                    "CHECKOUT_IN_PROGRESS",
+                    cart_res.rejection_reason,
+                    request_id,
+                )
 
             order_ids = [order.order_id for order in cart_res.orders]
             return 200, {
@@ -2960,6 +2811,17 @@ class AgentPayApiApp:
 
             req_data = body or {}
             agent_id = str(req_data.get("agent_id") or cred.principal_id)
+            asserted_principal = req_data.get("principal_id")
+            identity_err = self._check_actor_identity(
+                cred,
+                tenant_id=tenant_id,
+                agent_id=agent_id,
+                principal_id=str(asserted_principal) if asserted_principal is not None else None,
+                request_id=request_id,
+                context="tool execution",
+            )
+            if identity_err is not None:
+                return identity_err
             parameters = req_data.get("parameters") or req_data.get("params") or {}
             if not isinstance(parameters, dict):
                 parameters = {}
@@ -3084,6 +2946,7 @@ class AgentPayApiApp:
                     authorization_mode=AuthorizationMode.AUTONOMOUS,
                 )
 
+                set_log_action_id(action.action_id)
                 if sub.approval_id:
                     res: PurchaseExecutionResult = self.orchestrator.execute_approved_purchase(
                         approval_id=sub.approval_id,
@@ -3103,6 +2966,10 @@ class AgentPayApiApp:
                         idempotency_key=sub.idempotency_key,
                         trace_id=trace_id,
                     )
+                if res.payment is not None:
+                    set_log_payment_id(res.payment.attempt_id)
+                if res.order is not None:
+                    set_log_order_id(res.order.order_id)
             except ApprovalAlreadyConsumedError as err:
                 return self._error_response(409, "APPROVAL_ALREADY_CONSUMED", str(err), request_id)
             except ApprovalBindingMismatchError as err:
@@ -3115,6 +2982,10 @@ class AgentPayApiApp:
                 )
             except InsufficientInventoryError as err:
                 return self._error_response(409, "INSUFFICIENT_INVENTORY", str(err), request_id)
+            except CheckoutInProgressError as err:
+                return self._error_response(409, "CHECKOUT_IN_PROGRESS", str(err), request_id)
+            except DependencyUnavailableError as err:
+                return self._error_response(503, "DEPENDENCY_UNAVAILABLE", str(err), request_id)
             except IdempotencyConflictError as err:
                 return self._error_response(409, "IDEMPOTENCY_CONFLICT", str(err), request_id)
             except DomainError as err:
@@ -3462,6 +3333,339 @@ class AgentPayApiApp:
                     "approver_id": updated.approver_id,
                 }
 
+        # 6c. ACP 2026-04-17 Checkout Sessions (§18.2, §18.3, ADR-0016)
+        if (
+            path in ("/api/v1/acp/checkout_sessions", "/api/v1/protocols/acp/checkout_sessions")
+            or path.startswith("/api/v1/acp/checkout_sessions/")
+            or path.startswith("/api/v1/protocols/acp/checkout_sessions/")
+        ):
+            api_version = headers.get("api-version") or headers.get("API-Version")
+            if not api_version or api_version not in SUPPORTED_ACP_API_VERSIONS:
+                return self._error_response(
+                    400,
+                    "UNSUPPORTED_PROTOCOL_VERSION",
+                    f"Unsupported or missing API-Version: '{api_version}'. Supported: {sorted(SUPPORTED_ACP_API_VERSIONS)}",
+                    request_id,
+                )
+
+            clean_acp_path = path.replace("/api/v1/protocols/acp/", "/api/v1/acp/")
+
+            if method == "POST":
+                idempotency_key = headers.get("idempotency-key") or headers.get("Idempotency-Key")
+                if not idempotency_key:
+                    return self._error_response(
+                        400,
+                        "IDEMPOTENCY_KEY_REQUIRED",
+                        "Idempotency-Key header is required for ACP checkout session mutating requests (§18.3, §42)",
+                        request_id,
+                    )
+
+                if self.is_emergency_paused_for(tenant_id):
+                    return self._error_response(
+                        503,
+                        "EMERGENCY_PAUSE_ACTIVE",
+                        "Autonomous payment processing is temporarily suspended by emergency control",
+                        request_id,
+                    )
+
+                # Enforce actor-identity binding BEFORE idempotency replay or state mutation (§14, §15, ADR-0010, ADR-0016)
+                if clean_acp_path == "/api/v1/acp/checkout_sessions":
+                    req_body = body or {}
+                    eff_agent_id = str(
+                        req_body.get("agent_id")
+                        or (cred.principal_id if cred.role is None else "agent_01")
+                    )
+                    asserted_principal = req_body.get("principal_id")
+                    agent_repo = getattr(self.orchestrator, "_agent_repo", None)
+                    agent = (
+                        agent_repo.get(tenant_id, eff_agent_id) if agent_repo is not None else None
+                    )
+                    eff_principal_id = (
+                        str(asserted_principal)
+                        if asserted_principal is not None
+                        else (
+                            agent.principal_id
+                            if agent is not None
+                            else (cred.principal_id or "user_01")
+                        )
+                    )
+                    identity_err = self._check_actor_identity(
+                        cred,
+                        tenant_id=tenant_id,
+                        agent_id=eff_agent_id,
+                        principal_id=eff_principal_id,
+                        request_id=request_id,
+                        context="ACP checkout session creation",
+                    )
+                    if identity_err is not None:
+                        return identity_err
+                else:
+                    if clean_acp_path.endswith("/complete"):
+                        target_session_id = clean_acp_path[
+                            len("/api/v1/acp/checkout_sessions/") : -len("/complete")
+                        ]
+                    elif clean_acp_path.endswith("/cancel"):
+                        target_session_id = clean_acp_path[
+                            len("/api/v1/acp/checkout_sessions/") : -len("/cancel")
+                        ]
+                    elif clean_acp_path.endswith("/expire"):
+                        target_session_id = clean_acp_path[
+                            len("/api/v1/acp/checkout_sessions/") : -len("/expire")
+                        ]
+                    else:
+                        target_session_id = clean_acp_path[len("/api/v1/acp/checkout_sessions/") :]
+                    identity_err = self._authorize_acp_session_access(
+                        cred,
+                        tenant_id=tenant_id,
+                        session_id=target_session_id,
+                        request_id=request_id,
+                        context="ACP checkout session mutation",
+                    )
+                    if identity_err is not None:
+                        return identity_err
+
+                raw_body = json.dumps(body or {}, sort_keys=True).encode("utf-8")
+                req_hash = hashlib.sha256(raw_body).hexdigest()
+                idem_key = f"acp_{clean_acp_path}_{idempotency_key}"
+
+                existing_record = self.idempotency_store.get(tenant_id, idem_key)
+                if existing_record is not None:
+                    if existing_record.request_hash == req_hash:
+                        self._update_response_headers({"Idempotent-Replayed": "true"})
+                        return (
+                            existing_record.result_data.get("status_code", 200),
+                            existing_record.result_data.get("body", {}),
+                        )
+                    return self._error_response(
+                        409,
+                        "IDEMPOTENCY_KEY_REUSED",
+                        f"Idempotency-Key '{idempotency_key}' was previously used with a different request payload (§42)",
+                        request_id,
+                    )
+
+                try:
+                    if clean_acp_path == "/api/v1/acp/checkout_sessions":
+                        session, cart = self.acp_session_service.create_session(
+                            tenant_id=tenant_id,
+                            principal_id=eff_principal_id,
+                            agent_id=eff_agent_id,
+                            items=(body or {}).get("items", []),
+                            ttl_seconds=(body or {}).get("ttl_seconds", 3600),
+                            api_version=api_version,
+                        )
+                        resp_body = to_acp_session_payload(
+                            session, cart, orchestrator=self.orchestrator
+                        )
+                        self.idempotency_store.save(
+                            tenant_id,
+                            IdempotencyRecord(
+                                key=idem_key,
+                                tenant_id=tenant_id,
+                                operation_type="acp_session_create",
+                                request_hash=req_hash,
+                                result_data={"status_code": 201, "body": resp_body},
+                            ),
+                        )
+                        return 201, resp_body
+
+                    if clean_acp_path.endswith("/complete"):
+                        session_id = clean_acp_path[
+                            len("/api/v1/acp/checkout_sessions/") : -len("/complete")
+                        ]
+                        session, result = self.acp_session_service.complete_session(
+                            tenant_id=tenant_id,
+                            session_id=session_id,
+                            payment_data=(body or {}).get("payment_data"),
+                            idempotency_key=idempotency_key,
+                        )
+                        updated_cart = self.acp_session_service.cart_repo.get(
+                            tenant_id, session.cart_id
+                        )
+                        resp_body = {
+                            "session": (
+                                to_acp_session_payload(
+                                    session, updated_cart, orchestrator=self.orchestrator
+                                )
+                                if updated_cart
+                                else {}
+                            ),
+                            "result": {
+                                "status": result.status.value,
+                                "orders": [o.order_id for o in result.orders],
+                            },
+                        }
+                        self.idempotency_store.save(
+                            tenant_id,
+                            IdempotencyRecord(
+                                key=idem_key,
+                                tenant_id=tenant_id,
+                                operation_type="acp_session_complete",
+                                request_hash=req_hash,
+                                result_data={"status_code": 200, "body": resp_body},
+                            ),
+                        )
+                        return 200, resp_body
+
+                    if clean_acp_path.endswith("/cancel"):
+                        session_id = clean_acp_path[
+                            len("/api/v1/acp/checkout_sessions/") : -len("/cancel")
+                        ]
+                        session, cart = self.acp_session_service.cancel_session(
+                            tenant_id=tenant_id,
+                            session_id=session_id,
+                        )
+                        resp_body = to_acp_session_payload(
+                            session, cart, orchestrator=self.orchestrator
+                        )
+                        self.idempotency_store.save(
+                            tenant_id,
+                            IdempotencyRecord(
+                                key=idem_key,
+                                tenant_id=tenant_id,
+                                operation_type="acp_session_cancel",
+                                request_hash=req_hash,
+                                result_data={"status_code": 200, "body": resp_body},
+                            ),
+                        )
+                        return 200, resp_body
+
+                    if clean_acp_path.endswith("/expire"):
+                        session_id = clean_acp_path[
+                            len("/api/v1/acp/checkout_sessions/") : -len("/expire")
+                        ]
+                        session, cart = self.acp_session_service.expire_session(
+                            tenant_id=tenant_id,
+                            session_id=session_id,
+                        )
+                        resp_body = to_acp_session_payload(
+                            session, cart, orchestrator=self.orchestrator
+                        )
+                        self.idempotency_store.save(
+                            tenant_id,
+                            IdempotencyRecord(
+                                key=idem_key,
+                                tenant_id=tenant_id,
+                                operation_type="acp_session_expire",
+                                request_hash=req_hash,
+                                result_data={"status_code": 200, "body": resp_body},
+                            ),
+                        )
+                        return 200, resp_body
+
+                    # POST /api/v1/acp/checkout_sessions/{session_id} (update)
+                    session_id = clean_acp_path[len("/api/v1/acp/checkout_sessions/") :]
+                    session, cart = self.acp_session_service.update_session(
+                        tenant_id=tenant_id,
+                        session_id=session_id,
+                        items=(body or {}).get("items"),
+                    )
+                    resp_body = to_acp_session_payload(
+                        session, cart, orchestrator=self.orchestrator
+                    )
+                    self.idempotency_store.save(
+                        tenant_id,
+                        IdempotencyRecord(
+                            key=idem_key,
+                            tenant_id=tenant_id,
+                            operation_type="acp_session_update",
+                            request_hash=req_hash,
+                            result_data={"status_code": 200, "body": resp_body},
+                        ),
+                    )
+                    return 200, resp_body
+                except AcpSessionNotFoundError as err:
+                    return self._error_response(404, err.code, str(err), request_id, err.details)
+                except AcpSessionStateError as err:
+                    return self._error_response(400, err.code, str(err), request_id, err.details)
+                except AcpSessionError as err:
+                    return self._error_response(400, err.code, str(err), request_id, err.details)
+                except DomainError as err:
+                    return self._error_response(400, err.code, str(err), request_id)
+
+            if method == "GET":
+                session_id = clean_acp_path[len("/api/v1/acp/checkout_sessions/") :]
+                identity_err = self._authorize_acp_session_access(
+                    cred,
+                    tenant_id=tenant_id,
+                    session_id=session_id,
+                    request_id=request_id,
+                    context="ACP checkout session lookup",
+                )
+                if identity_err is not None:
+                    return identity_err
+                try:
+                    session, cart = self.acp_session_service.get_session(
+                        tenant_id=tenant_id, session_id=session_id
+                    )
+                    return 200, to_acp_session_payload(
+                        session, cart, orchestrator=self.orchestrator
+                    )
+                except AcpSessionNotFoundError as err:
+                    return self._error_response(404, err.code, str(err), request_id, err.details)
+                except AcpSessionError as err:
+                    return self._error_response(400, err.code, str(err), request_id, err.details)
+                except DomainError as err:
+                    return self._error_response(400, err.code, str(err), request_id)
+
+        # AP2 v0.2 Mandate Verification (§18.4, §18.5, ADR-0016)
+        if (
+            path.startswith("/api/v1/protocols/ap2/v0.2/checkouts/")
+            and path.endswith("/mandates")
+            and method == "POST"
+        ):
+            if self.is_emergency_paused_for(tenant_id):
+                return self._error_response(
+                    503,
+                    "EMERGENCY_PAUSE_ACTIVE",
+                    "Autonomous payment processing is temporarily suspended by emergency control",
+                    request_id,
+                )
+            req_body = body or {}
+            if "public_key" in req_body:
+                return self._error_response(
+                    422,
+                    "INVALID_REQUEST_BODY",
+                    "Untrusted request-body 'public_key' is not accepted; AP2 signatures require configured tenant trust anchors",
+                    request_id,
+                )
+            co_jwt = req_body.get("checkout_jwt")
+            co_mandate = req_body.get("checkout_mandate_sd_jwt")
+            pm_mandate = req_body.get("payment_mandate_sd_jwt")
+            if not co_jwt or not co_mandate or not pm_mandate:
+                return self._error_response(
+                    400,
+                    "MALFORMED_PAYLOAD",
+                    "Missing required checkout_jwt, checkout_mandate_sd_jwt, or payment_mandate_sd_jwt",
+                    request_id,
+                )
+            trust_anchors = self._resolve_ap2_trust_anchors(tenant_id)
+            try:
+                verified = self.ap2_mandate_verifier.verify_mandate(
+                    tenant_id=tenant_id,
+                    checkout_jwt_str=str(co_jwt),
+                    checkout_mandate_sd_jwt=str(co_mandate),
+                    payment_mandate_sd_jwt=str(pm_mandate),
+                    trusted_keys=trust_anchors,
+                    expected_merchant_id=req_body.get("expected_merchant_id"),
+                    expected_amount_minor=req_body.get("expected_amount_minor"),
+                    expected_currency=req_body.get("expected_currency"),
+                )
+                return 200, {
+                    "status": "VERIFIED",
+                    "mandate_id": verified.transaction_id,
+                    "amount_minor": verified.amount_minor,
+                    "currency": verified.currency,
+                    "merchant_id": verified.merchant_id,
+                    "order_ref": verified.order_ref,
+                    "disclosures": verified.disclosures,
+                }
+            except MissingCurrencyError as err:
+                return self._error_response(422, err.code, str(err), request_id, err.details)
+            except MandateVerificationError as err:
+                return self._error_response(422, err.code, str(err), request_id, err.details)
+            except DomainError as err:
+                return self._error_response(422, err.code, str(err), request_id)
+
         # 7. Protocol Adapter Endpoints (§107, §108)
         if (
             path in ("/api/v1/protocols/acp/checkout", "/api/v1/protocols/acp/actions")
@@ -3484,6 +3688,12 @@ class AgentPayApiApp:
                         request_id,
                     )
                 action, metadata = self.acp_adapter.to_action_request(acp_req, tenant_id=tenant_id)
+            except MissingCurrencyError as err:
+                return self._error_response(422, err.code, str(err), request_id, err.details)
+            except UnsupportedPaymentAssetError as err:
+                return self._error_response(422, err.code, str(err), request_id, err.details)
+            except MandateVerificationError as err:
+                return self._error_response(422, err.code, str(err), request_id, err.details)
             except MalformedPayloadError as err:
                 return self._error_response(422, err.code, str(err), request_id, err.details)
             except UnsupportedProtocolVersionError as err:
@@ -3524,6 +3734,10 @@ class AgentPayApiApp:
                 )
             except InsufficientInventoryError as err:
                 return self._error_response(409, "INSUFFICIENT_INVENTORY", str(err), request_id)
+            except CheckoutInProgressError as err:
+                return self._error_response(409, "CHECKOUT_IN_PROGRESS", str(err), request_id)
+            except DependencyUnavailableError as err:
+                return self._error_response(503, "DEPENDENCY_UNAVAILABLE", str(err), request_id)
             except IdempotencyConflictError as err:
                 return self._error_response(409, "IDEMPOTENCY_CONFLICT", str(err), request_id)
             except DomainError as err:
@@ -3555,6 +3769,12 @@ class AgentPayApiApp:
                         request_id,
                     )
                 action, metadata = self.ap2_adapter.to_action_request(ap2_req, tenant_id=tenant_id)
+            except MissingCurrencyError as err:
+                return self._error_response(422, err.code, str(err), request_id, err.details)
+            except UnsupportedPaymentAssetError as err:
+                return self._error_response(422, err.code, str(err), request_id, err.details)
+            except MandateVerificationError as err:
+                return self._error_response(422, err.code, str(err), request_id, err.details)
             except MalformedPayloadError as err:
                 return self._error_response(422, err.code, str(err), request_id, err.details)
             except UnsupportedProtocolVersionError as err:
@@ -3628,6 +3848,12 @@ class AgentPayApiApp:
                         request_id,
                     )
                 action, metadata = self.uap_adapter.to_action_request(uap_req, tenant_id=tenant_id)
+            except MissingCurrencyError as err:
+                return self._error_response(422, err.code, str(err), request_id, err.details)
+            except UnsupportedPaymentAssetError as err:
+                return self._error_response(422, err.code, str(err), request_id, err.details)
+            except MandateVerificationError as err:
+                return self._error_response(422, err.code, str(err), request_id, err.details)
             except MalformedPayloadError as err:
                 return self._error_response(422, err.code, str(err), request_id, err.details)
             except UnsupportedProtocolVersionError as err:
@@ -3703,6 +3929,12 @@ class AgentPayApiApp:
                 action, metadata = self.x402_adapter.to_action_request(
                     x402_req, tenant_id=tenant_id
                 )
+            except MissingCurrencyError as err:
+                return self._error_response(422, err.code, str(err), request_id, err.details)
+            except UnsupportedPaymentAssetError as err:
+                return self._error_response(422, err.code, str(err), request_id, err.details)
+            except MandateVerificationError as err:
+                return self._error_response(422, err.code, str(err), request_id, err.details)
             except MalformedPayloadError as err:
                 return self._error_response(422, err.code, str(err), request_id, err.details)
             except UnsupportedProtocolVersionError as err:
@@ -3760,145 +3992,8 @@ class AgentPayApiApp:
         )
 
     async def __call__(self, scope: Scope, receive: Receive, send: Send) -> None:
-        """ASGI 3.0 interface implementation."""
-        if scope["type"] != "http":
-            return
-
-        method = scope["method"]
-        path = scope["path"]
-        raw_headers = scope.get("headers", [])
-        headers = {k.decode("latin1").lower(): v.decode("latin1") for k, v in raw_headers}
-
-        body_bytes = b""
-        more_body = True
-        while more_body:
-            message = await receive()
-            if message.get("type") == "http.disconnect":
-                return
-            chunk = message.get("body", b"")
-            if len(body_bytes) + len(chunk) > MAX_REQUEST_BODY_BYTES:
-                req_id = headers.get("x-request-id", f"req_{uuid.uuid4().hex[:12]}")
-                status_code, resp_data = self._error_response(
-                    413, "PAYLOAD_TOO_LARGE", "Request body exceeds maximum permitted size", req_id
-                )
-                resp_bytes = json.dumps(resp_data).encode("utf-8")
-                await send(
-                    {
-                        "type": "http.response.start",
-                        "status": status_code,
-                        "headers": [
-                            [b"content-type", b"application/json"],
-                            [b"content-length", str(len(resp_bytes)).encode("latin1")],
-                            [
-                                b"content-security-policy",
-                                b"default-src 'none'; frame-ancestors 'none'",
-                            ],
-                            [
-                                b"strict-transport-security",
-                                b"max-age=63072000; includeSubDomains; preload",
-                            ],
-                            [b"x-content-type-options", b"nosniff"],
-                            [b"x-frame-options", b"DENY"],
-                            [b"referrer-policy", b"strict-origin-when-cross-origin"],
-                        ],
-                    }
-                )
-                await send({"type": "http.response.body", "body": resp_bytes})
-                return
-            body_bytes += chunk
-            more_body = message.get("more_body", False)
-
-        if method in ("POST", "PUT", "PATCH") and body_bytes:
-            ct = headers.get("content-type", "").strip().lower()
-            if not ct.startswith("application/json"):
-                req_id = headers.get("x-request-id", f"req_{uuid.uuid4().hex[:12]}")
-                status_code, resp_data = self._error_response(
-                    415,
-                    "UNSUPPORTED_MEDIA_TYPE",
-                    "Content-Type must be application/json for mutating requests",
-                    req_id,
-                )
-                resp_bytes = json.dumps(resp_data).encode("utf-8")
-                await send(
-                    {
-                        "type": "http.response.start",
-                        "status": status_code,
-                        "headers": [
-                            [b"content-type", b"application/json"],
-                            [b"content-length", str(len(resp_bytes)).encode("latin1")],
-                            [
-                                b"content-security-policy",
-                                b"default-src 'none'; frame-ancestors 'none'",
-                            ],
-                            [
-                                b"strict-transport-security",
-                                b"max-age=63072000; includeSubDomains; preload",
-                            ],
-                            [b"x-content-type-options", b"nosniff"],
-                            [b"x-frame-options", b"DENY"],
-                            [b"referrer-policy", b"strict-origin-when-cross-origin"],
-                        ],
-                    }
-                )
-                await send({"type": "http.response.body", "body": resp_bytes})
-                return
-
-        body_json = None
-        if body_bytes:
-            try:
-                body_json = json.loads(body_bytes.decode("utf-8"))
-            except (json.JSONDecodeError, UnicodeDecodeError):
-                req_id = headers.get("x-request-id", f"req_{uuid.uuid4().hex[:12]}")
-                status_code, resp_data = self._error_response(
-                    422,
-                    "INVALID_REQUEST_BODY",
-                    "Request body must be valid JSON",
-                    req_id,
-                )
-                resp_bytes = json.dumps(resp_data).encode("utf-8")
-                await send(
-                    {
-                        "type": "http.response.start",
-                        "status": status_code,
-                        "headers": [
-                            [b"content-type", b"application/json"],
-                            [b"content-length", str(len(resp_bytes)).encode("latin1")],
-                            [
-                                b"content-security-policy",
-                                b"default-src 'none'; frame-ancestors 'none'",
-                            ],
-                            [
-                                b"strict-transport-security",
-                                b"max-age=63072000; includeSubDomains; preload",
-                            ],
-                            [b"x-content-type-options", b"nosniff"],
-                            [b"x-frame-options", b"DENY"],
-                            [b"referrer-policy", b"strict-origin-when-cross-origin"],
-                        ],
-                    }
-                )
-                await send({"type": "http.response.body", "body": resp_bytes})
-                return
-
-        response = self.handle_request(method, path, headers, body_json, raw_body=body_bytes)
-        status_code, resp_data = response
-        resp_bytes = json.dumps(resp_data).encode("utf-8")
-
-        resp_headers_raw: list[list[bytes]] = [
-            [b"content-type", b"application/json"],
-            [b"content-length", str(len(resp_bytes)).encode("latin1")],
-        ]
-        for hk, hv in response.headers.items():
-            resp_headers_raw.append([hk.lower().encode("latin1"), str(hv).encode("latin1")])
-
-        await send(
-            {
-                "type": "http.response.start",
-                "status": status_code,
-                "headers": resp_headers_raw,
-            }
-        )
-        await send({"type": "http.response.body", "body": resp_bytes})
+        """ASGI 3.0 interface implementation, delegating to AsgiServingApp (§14, ADR-0012)."""
+        await self._serving_app(scope, receive, send)
 
 
 _DEFAULT_ROLE_SENTINEL = object()
@@ -4036,7 +4131,7 @@ class ApiTestClient:
             effective_principal = principal_id or "usr_test_buyer"
             effective_scopes = scopes if scopes is not None else ("commerce:read", "commerce:write")
 
-        token = raw_token or f"test_bearer_{tenant_id}_{uuid.uuid4().hex[:8]}"
+        token = raw_token or f"test_bearer_{tenant_id}_{secrets.token_urlsafe(32)}"
         secret_hash = Credential.hash_secret(token)
         cred_id = f"cred_{uuid.uuid4().hex[:8]}"
         exp = expires_at or datetime(2099, 1, 1, tzinfo=UTC)
@@ -4083,7 +4178,7 @@ class ApiTestClient:
             effective_principal = principal_id or "usr_test_buyer"
             effective_scopes = scopes if scopes is not None else ("commerce:read", "commerce:write")
 
-        key = raw_key or f"apk_{tenant_id}_{uuid.uuid4().hex[:12]}"
+        key = raw_key or f"apk_{tenant_id}_{secrets.token_urlsafe(32)}"
         secret_hash = Credential.hash_secret(key)
         cred_id = f"cred_apk_{uuid.uuid4().hex[:8]}"
         exp = expires_at or datetime(2099, 1, 1, tzinfo=UTC)
@@ -4162,6 +4257,7 @@ class ApiTestClient:
         json_body: Any = None,
         auth: bool = True,
         raw_body: bytes | None = None,
+        peer_address: str | None = None,
     ) -> ApiResponse:
         hdrs = {k.lower(): v for k, v in (headers or {}).items()}
 
@@ -4169,12 +4265,15 @@ class ApiTestClient:
         require_obs_auth = getattr(self.app, "require_observability_auth", False)
         is_public_path = clean_path in (
             "/api/v1/health",
+            "/api/v1/ready",
+            "/ready",
             "/openapi.json",
             "/api/v1/webhooks/payments",
             "/api/v1/webhooks/razorpay",
             "/api/v1/webhooks/stripe",
             "/.well-known/agent-commerce",
             "/.well-known/agent-capability.json",
+            "/.well-known/agent-configuration",
         ) or (not require_obs_auth and clean_path in ("/api/v1/metrics", "/api/v1/security/sbom"))
 
         # Explicit authentication management (§14)
@@ -4242,7 +4341,14 @@ class ApiTestClient:
             elif hdrs["content-type"] == "__OMIT__":
                 del hdrs["content-type"]
 
-        return self.app.handle_request(method, path, hdrs, json_body, raw_body=raw_body)
+        return self.app.handle_request(
+            method,
+            path,
+            hdrs,
+            json_body,
+            raw_body=raw_body,
+            peer_address=peer_address or "127.0.0.1",
+        )
 
     def request_with_headers(
         self,
@@ -4252,9 +4358,16 @@ class ApiTestClient:
         json_body: Any = None,
         auth: bool = True,
         raw_body: bytes | None = None,
+        peer_address: str | None = None,
     ) -> tuple[int, dict[str, Any], dict[str, str]]:
         resp = self.request(
-            method, path, headers=headers, json_body=json_body, auth=auth, raw_body=raw_body
+            method,
+            path,
+            headers=headers,
+            json_body=json_body,
+            auth=auth,
+            raw_body=raw_body,
+            peer_address=peer_address,
         )
         return resp.status_code, resp.body, resp.headers
 

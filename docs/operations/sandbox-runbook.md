@@ -1,8 +1,8 @@
 # Razorpay Sandbox Integration Runbook
 
-> **Document Status**: Operational Guide & Runbook  
-> **Governing Specifications**: `AgentPay_Implementation_Remediation_Report.md` (AP-004, AP-017, §4 Deliverable 3), `AGENTS.md` (§39, §43, §151)  
-> **Last Updated**: Remediation Sprint (2026-10-12)
+> **Document Status**: Operational Guide & Runbook (`ADR-0008`, Updated Milestone M2d)  
+> **Governing Specifications**: `AGENTS.md` (§39, §43, §151), `ADR-0008`  
+> **Last Updated**: 2026-11-25
 
 ---
 
@@ -25,7 +25,7 @@ AgentPay connects to payment gateway sandbox APIs (e.g. Razorpay Sandbox) to exe
    - Copy `Key ID` (prefix `rzp_test_`) and `Key Secret`.
 3. **Configure Webhook Endpoint**:
    - Navigate to **Settings → Webhooks → Add New Webhook**.
-   - **URL**: `https://<your-ingress-domain>/api/v1/webhooks/payments`
+   - **URL**: `https://<your-ingress-domain>/api/v1/webhooks/razorpay` (dedicated Razorpay route; generic `/api/v1/webhooks/payments` is disabled `404` in `production` per ADR-0008)
    - **Secret**: Enter a cryptographically strong webhook secret.
    - **Active Events**:
      - `payment.authorized`
@@ -50,11 +50,12 @@ $env:AGENTPAY_PAYMENT_PROVIDER="razorpay"
 $env:RAZORPAY_KEY_ID="rzp_test_EXAMPLE12345"
 $env:RAZORPAY_KEY_SECRET="your_test_secret_here"
 
-# Webhook Secret (RAZORPAY_WEBHOOK_SECRET or AGENTPAY_WEBHOOK_SECRET fallback)
-$env:RAZORPAY_WEBHOOK_SECRET="your_webhook_secret_here"
-# Note: $env:AGENTPAY_WEBHOOK_SECRET="your_webhook_secret_here" is also supported as an alias
+# Dedicated distinct webhook secrets (no shared AGENTPAY_WEBHOOK_SECRET fallback in sandbox/production, CV-5/CV-6)
+$env:RAZORPAY_WEBHOOK_SECRET="your_distinct_razorpay_webhook_secret_here"
+$env:STRIPE_WEBHOOK_SECRET="your_distinct_stripe_webhook_secret_here"
+$env:AGENTPAY_X402_SIGNING_SECRET="your_32_byte_minimum_x402_signing_secret_here"
 
-# Database Connection (SQLite or PostgreSQL)
+# Database Connection (SQLite or PostgreSQL — required in sandbox/production, CV-1)
 $env:DATABASE_URL="sqlite:///agentpay_sandbox.db"
 ```
 
@@ -157,14 +158,14 @@ Verify that AgentPay created a Razorpay order and recorded the internal mapping:
 Simulate a signed Razorpay `payment.captured` webhook payload:
 
 ```powershell
-# Compute HMAC-SHA256 signature over raw JSON bytes
-# Send to /api/v1/webhooks/payments with header X-Razorpay-Signature: <hex_digest>
+# Compute HMAC-SHA256 signature over raw JSON bytes (including created_at within 86400s past / 300s future)
+# Send to /api/v1/webhooks/razorpay with header X-Razorpay-Signature: <hex_digest>
 ```
 
 Verify that AgentPay:
-1. Validates the signature using `hmac.compare_digest`.
-2. Resolves the transaction through `provider_mappings`.
-3. Records the event in `provider_webhook_events` to prevent replay.
+1. Validates the signature using `hmac.compare_digest` and verifies signed `created_at` freshness.
+2. Resolves the transaction exclusively through `provider_mappings` (`F-03`).
+3. Derives replay identity `event:entity_id:created_at` and records the event in `provider_webhook_events` (`0008_webhook_replay_identity`) to prevent replay.
 4. Transitions order status to `COMPLETED` and decrements physical inventory.
 
 ---
@@ -189,7 +190,7 @@ Verify that AgentPay:
 
 | Error Code / Symptom | Root Cause | Remediation |
 |---|---|---|
-| `CONFIG_ERROR: Missing Razorpay credentials` | `RAZORPAY_KEY_ID` or `RAZORPAY_KEY_SECRET` unset in sandbox mode | Set credentials in environment before startup. |
-| `INVALID_SIGNATURE` (401) | Webhook secret mismatch or body modified by proxy | Verify `AGENTPAY_WEBHOOK_SECRET` matches provider dashboard and HTTP proxy does not rewrite raw bytes. |
-| `QUARANTINED: UNKNOWN_PROVIDER_TRANSACTION` | Webhook arrived for an order created outside AgentPay | Verify that order was initiated via AgentPay orchestrator so mapping exists. |
-| `DUPLICATE_WEBHOOK_SKIPPED` | Webhook replayed by provider | Normal operation: durable deduplication prevented duplicate transition. |
+| `ConfigValidationError` (`RAZORPAY_KEY_ID` / `AGENTPAY_X402_SIGNING_SECRET`) | Missing, placeholder, or `< 32`-byte secret in `sandbox`/`production` | Set distinct non-placeholder credentials before startup (CV-1..CV-7). |
+| `INVALID_WEBHOOK_SIGNATURE` / `STALE_WEBHOOK_TIMESTAMP` (401) | Webhook secret mismatch, out-of-window `created_at`, or body modified by proxy | Verify `RAZORPAY_WEBHOOK_SECRET` (or `_PREVIOUS` rotation window) matches provider dashboard and proxy preserves raw bytes. |
+| HTTP `202` `{"status": "QUARANTINED"}` | Webhook arrived for an unmapped order or mismatched tenant hint | Verify order was initiated via AgentPay orchestrator so `provider_mappings` exists (`ADR-0008`). |
+| HTTP `200` `{"status": "DUPLICATE"}` | Webhook replayed by provider | Normal operation: durable deduplication prevented duplicate transition (`ADR-0008`). |

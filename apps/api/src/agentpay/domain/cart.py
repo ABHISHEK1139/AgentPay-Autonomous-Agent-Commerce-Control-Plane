@@ -57,6 +57,8 @@ class Cart:
     items: tuple[CartItem, ...] = ()
     created_at: datetime = field(default_factory=lambda: datetime.now(UTC))
     updated_at: datetime = field(default_factory=lambda: datetime.now(UTC))
+    checkout_claim_id: str | None = None
+    checkout_claimed_at: datetime | None = None
 
     def __post_init__(self) -> None:
         strings: tuple[tuple[str, object], ...] = (
@@ -173,19 +175,37 @@ class Cart:
         items = tuple(item for item in self.items if item.variant_id != variant_id)
         return replace(self, items=items, updated_at=now or datetime.now(UTC))
 
-    def mark_processing(self, now: datetime | None = None) -> Cart:
+    def mark_processing(
+        self,
+        now: datetime | None = None,
+        claim_id: str | None = None,
+        claimed_at: datetime | None = None,
+    ) -> Cart:
         if self.status is not CartStatus.ACTIVE:
             raise InvalidCommerceError(
                 f"Cannot transition cart in status '{self.status.value}' to PROCESSING"
             )
-        return replace(self, status=CartStatus.PROCESSING, updated_at=now or datetime.now(UTC))
+        ts = now or datetime.now(UTC)
+        return replace(
+            self,
+            status=CartStatus.PROCESSING,
+            checkout_claim_id=claim_id,
+            checkout_claimed_at=claimed_at or (ts if claim_id else None),
+            updated_at=ts,
+        )
 
     def mark_active(self, now: datetime | None = None) -> Cart:
         if self.status is not CartStatus.PROCESSING:
             raise InvalidCommerceError(
                 f"Cannot transition cart in status '{self.status.value}' to ACTIVE"
             )
-        return replace(self, status=CartStatus.ACTIVE, updated_at=now or datetime.now(UTC))
+        return replace(
+            self,
+            status=CartStatus.ACTIVE,
+            checkout_claim_id=None,
+            checkout_claimed_at=None,
+            updated_at=now or datetime.now(UTC),
+        )
 
     def mark_checked_out(self, now: datetime | None = None) -> Cart:
         if self.status not in (CartStatus.ACTIVE, CartStatus.PROCESSING):

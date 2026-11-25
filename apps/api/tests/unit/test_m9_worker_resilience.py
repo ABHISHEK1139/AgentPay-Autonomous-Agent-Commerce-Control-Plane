@@ -38,6 +38,7 @@ from agentpay.domain.payments import (
     OrderStatus,
     PaymentAttempt,
     PaymentStatus,
+    ProviderTransactionMapping,
     WebhookEventStatus,
 )
 from agentpay.infrastructure.database.base import Base
@@ -634,10 +635,23 @@ def test_api_webhook_reconciliation_transient_retry_e2e() -> None:
     assert app.orchestrator._order_repo is not None
     app.orchestrator._order_repo.save("tenant_01", order)
 
+    if app.provider_mapping_repo is not None:
+        app.provider_mapping_repo.save(
+            ProviderTransactionMapping(
+                mapping_id="map_e2e_01",
+                tenant_id="tenant_01",
+                attempt_id="att_e2e_reconcile_01",
+                provider="generic",
+                provider_payment_id="att_e2e_reconcile_01",
+            )
+        )
+
     payload = {
         "event_id": "evt_e2e_transient_retry_01",
         "event_type": "payment.captured",
         "attempt_id": "att_e2e_reconcile_01",
+        "currency": "INR",
+        "amount_minor": 99900,
     }
 
     # 1. First delivery encounters a simulated transient failure in reconciler
@@ -656,7 +670,8 @@ def test_api_webhook_reconciliation_transient_retry_e2e() -> None:
     assert r2.status_code == 200
     assert r2.body.get("status") == "PROCESSED"
 
-    # 3. Third delivery after success is correctly rejected as 409 replay
+    # 3. Third delivery after success is detected as DUPLICATE (ADR-0008, F-01, F-02)
     r3 = client.post_webhook("payment.captured", payload, tenant_id="tenant_01")
-    assert r3.status_code == 409
-    assert r3.body.get("error", {}).get("code") == "WEBHOOK_REPLAY_DETECTED"
+    assert r3.status_code == 200
+    assert r3.body.get("status") == "DUPLICATE"
+    assert r3.body.get("previous_status") == "PROCESSED"

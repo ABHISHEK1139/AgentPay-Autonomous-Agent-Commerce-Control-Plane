@@ -79,7 +79,7 @@ def test_external_agent_commerce_capability_discovery() -> None:
     assert body["commerce"]["catalog"] == "/agent/catalog"
     assert body["commerce"]["checkout"] == "/api/v1/actions"
     assert body["authentication"]["tenant_header"] == "X-Tenant-ID"
-    assert body["protocols"] == ["ACP", "AP2", "UAP", "x402"]
+    assert [p["name"] for p in body["protocols"]] == ["ACP", "AP2", "x402", "UAP"]
 
     alias_status, alias_body = client.get("/.well-known/agent-capability.json", headers=headers)
     assert alias_status == 200

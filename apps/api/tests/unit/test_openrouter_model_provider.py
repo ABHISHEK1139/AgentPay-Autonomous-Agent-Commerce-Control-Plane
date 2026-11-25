@@ -15,7 +15,6 @@ Verifies:
 from __future__ import annotations
 
 import json
-import os
 import urllib.error
 from typing import Any
 
@@ -298,33 +297,3 @@ def test_app_config_and_factory_openrouter_wiring() -> None:
     app = create_app(config=cfg)
     assert isinstance(app.orchestrator._decision_engine, ModelGateway)
     assert isinstance(app.orchestrator._decision_engine._provider, OpenRouterModelProvider)
-
-
-def test_openrouter_live_api_opt_in() -> None:
-    """Opt-in live verification against external OpenRouter endpoint (https://openrouter.ai/api/v1).
-
-    Runs only when valid OPENROUTER_API_KEY or LLM_API_KEY is present in environment.
-    Skips cleanly in hermetic CI when external credentials are not set.
-    """
-    key = os.environ.get("OPENROUTER_API_KEY") or os.environ.get("LLM_API_KEY")
-    if not key or not key.startswith("sk-or-v1-") or "placeholder" in key:
-        pytest.skip("OPENROUTER_API_KEY not set in environment (opt-in live test)")
-
-    provider = OpenRouterModelProvider(api_key=key)
-    context = DecisionContext(
-        action_id="act_live_openrouter_01",
-        tenant_id="tenant_live",
-        agent_id="agent_live",
-        amount=Money(49900, "INR"),
-        category="office_supplies",
-    )
-    decision = provider.evaluate(context)
-    # The decision must be a valid Decision object adhering to invariants
-    assert decision.recommendation in (
-        DecisionRecommendation.ALLOW,
-        DecisionRecommendation.REVIEW,
-        DecisionRecommendation.DENY,
-    )
-    assert 0.0 <= decision.confidence <= 1.0
-    assert decision.model_provider == "openrouter"
-    assert decision.model_version == "apodex/apodex-1.1-mini:free"

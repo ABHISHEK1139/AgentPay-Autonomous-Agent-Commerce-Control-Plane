@@ -1,5 +1,12 @@
 """Milestone 7 Empirical Stress Harness: Secure Auth Profile & PII/PCI Error Sanitization.
 
+Updated for G1 security contracts (F-01, F-06, F-07, ADR-0008, Req 5.2) and CV-7 (Req 7.2 / G-06):
+- Production-like AppConfig requires explicit ``DATABASE_URL`` (F-07), non-simulator payment
+  provider in production (F-06), distinct ``RAZORPAY_WEBHOOK_SECRET`` /
+  ``STRIPE_WEBHOOK_SECRET`` values (F-01 / Req 5.2), and a non-placeholder >= 32-byte
+  ``AGENTPAY_X402_SIGNING_SECRET`` (CV-7 / Req 7.2). Probes 1 and 4 supply valid fixture
+  values solely because x402 signing secret validation is not the subject under test here.
+
 Validates invariants AP-009 and AP-015 (§14, §15, §20, §40, §45, §67):
 1. Probe 1 (Production Tenant Derivation & Header Mismatch Rejection):
    - In production-like environments, authenticated tenant is derived from credentials if header is omitted.
@@ -25,7 +32,7 @@ sys.path.insert(0, str(Path("apps/api/tests/unit").resolve()))
 from test_purchase_flow import setup_orchestrator
 
 from agentpay.api.app import AgentPayApiApp, ApiTestClient
-from agentpay.config.config import AppConfig, Environment
+from agentpay.config.config import AppConfig, Environment, PaymentProviderType
 from agentpay.domain.audit import SensitiveFieldRedactor
 from agentpay.domain.identity import UserRole
 
@@ -40,11 +47,15 @@ def run_probe_1_production_tenant_derivation_and_mismatch() -> bool:
     """Probe 1: In production mode, tenant is derived from credentials, and asserted mismatches are rejected."""
     prod_config = AppConfig(
         environment=Environment.PRODUCTION,
+        payment_provider=PaymentProviderType.RAZORPAY_SANDBOX,
+        razorpay_key_id="rzp_test_m7_valid_key_01",
+        razorpay_key_secret="sec_m7_valid_rzp_secret_32bytes",
         database_url="sqlite:///:memory:",
         cors_allowed_origins=("https://app.agentpay.internal",),
         seed_demo_data=False,
-        razorpay_webhook_secret="whsec_m7_prod_signing_secret",
-        stripe_webhook_secret="whsec_m7_prod_signing_secret",
+        razorpay_webhook_secret="whsec_m7_prod_rzp_signing_secret",
+        stripe_webhook_secret="whsec_m7_prod_stripe_signing_secret",
+        x402_signing_secret="x402_m7_prod_signing_secret_32bytes_min",
     )
     orch, *_ = setup_orchestrator()
     app = AgentPayApiApp(orchestrator=orch, config=prod_config)
@@ -191,9 +202,12 @@ def run_probe_4_production_observability_auth_default() -> bool:
     sandbox_cfg = AppConfig.from_env(
         {
             "AGENTPAY_ENVIRONMENT": "sandbox",
+            "AGENTPAY_DATABASE_URL": "sqlite:///:memory:",
             "RAZORPAY_KEY_ID": "rzp_test_real_key_32bytes",
             "RAZORPAY_KEY_SECRET": "rzp_secret_real_secret_32bytes",
-            "AGENTPAY_WEBHOOK_SECRET": "whsec_m7_sandbox_signing_secret",
+            "RAZORPAY_WEBHOOK_SECRET": "whsec_m7_sandbox_rzp_signing_secret",
+            "STRIPE_WEBHOOK_SECRET": "whsec_m7_sandbox_stripe_signing_secret",
+            "AGENTPAY_X402_SIGNING_SECRET": "x402_m7_sandbox_signing_secret_32bytes_min",
         }
     )
     assert sandbox_cfg.require_observability_auth is True
@@ -202,16 +216,25 @@ def run_probe_4_production_observability_auth_default() -> bool:
     prod_cfg = AppConfig.from_env(
         {
             "AGENTPAY_ENVIRONMENT": "production",
+            "AGENTPAY_PAYMENT_PROVIDER": "razorpay_sandbox",
+            "RAZORPAY_KEY_ID": "rzp_test_real_key_32bytes",
+            "RAZORPAY_KEY_SECRET": "rzp_secret_real_secret_32bytes",
             "AGENTPAY_DATABASE_URL": "postgresql://user:pass@localhost:5432/agentpay",
             "AGENTPAY_CORS_ALLOWED_ORIGINS": "https://control.agentpay.internal",
-            "AGENTPAY_WEBHOOK_SECRET": "whsec_m7_prod_signing_secret",
+            "RAZORPAY_WEBHOOK_SECRET": "whsec_m7_prod_rzp_signing_secret",
+            "STRIPE_WEBHOOK_SECRET": "whsec_m7_prod_stripe_signing_secret",
+            "AGENTPAY_X402_SIGNING_SECRET": "x402_m7_prod_signing_secret_32bytes_min",
         }
     )
     assert prod_cfg.require_observability_auth is True
 
-    # 3. Local/development defaults to False
+    # 3. Local/development also defaults to fail-closed True unless explicitly opted out
     local_cfg = AppConfig.from_env({"AGENTPAY_ENVIRONMENT": "local"})
-    assert local_cfg.require_observability_auth is False
+    assert local_cfg.require_observability_auth is True
+    local_opt_out_cfg = AppConfig.from_env(
+        {"AGENTPAY_ENVIRONMENT": "local", "AGENTPAY_REQUIRE_OBSERVABILITY_AUTH": "false"}
+    )
+    assert local_opt_out_cfg.require_observability_auth is False
     return True
 
 

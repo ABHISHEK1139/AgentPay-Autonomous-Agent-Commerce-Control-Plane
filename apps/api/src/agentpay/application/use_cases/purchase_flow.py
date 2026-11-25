@@ -19,6 +19,7 @@ from __future__ import annotations
 import contextlib
 import logging
 import threading
+import time
 import uuid
 from dataclasses import dataclass, field, replace
 from datetime import UTC, datetime
@@ -56,7 +57,13 @@ from agentpay.domain.approval import Approval, ApprovalAlreadyConsumedError, App
 from agentpay.domain.audit import AuditEventType
 from agentpay.domain.cart import Cart, CartItem, CartStatus
 from agentpay.domain.commerce import Inventory, MerchantStatus, Product, ProductVariant
-from agentpay.domain.decision import Decision, DecisionContext
+from agentpay.domain.decision import (
+    Decision,
+    DecisionContext,
+    DecisionFactor,
+    DecisionRecommendation,
+    RiskLevel,
+)
 from agentpay.domain.errors import (
     ApprovalBindingMismatchError,
     CrossTenantAccessError,
@@ -91,6 +98,7 @@ from agentpay.domain.policy import (
     SpendingLimits,
     SpendingPolicyEngine,
     SpendingPolicyRequest,
+    combine_with_advisory,
 )
 from agentpay.domain.safety import AgentLoopTracker
 from agentpay.domain.tool_registry import (
@@ -246,13 +254,14 @@ class PurchaseOrchestrator:
         agent_id: str,
         amount: Money,
         limits: SpendingLimits,
-    ) -> PolicyEvaluationResult:
-        """Atomically evaluate policy against current cumulative spend and pre-allocate if allowed (§18, §19, VULN-04)."""
+        advisory: Decision | None = None,
+    ) -> tuple[PolicyEvaluationResult, PolicyEvaluationResult]:
+        """Atomically evaluate policy against current cumulative spend, combine with advisory, and pre-allocate if allowed (§18, §19, ADR-0015)."""
         day = datetime.now(UTC).date().isoformat()
         with self._daily_spend_lock:
             key = (tenant_id, agent_id, day)
             spent_today = self._daily_spend.get(key, 0)
-            policy_result = self._policy_engine.evaluate(
+            policy_only_result = self._policy_engine.evaluate(
                 request=SpendingPolicyRequest(
                     amount=amount,
                     spent_today_minor=spent_today,
@@ -260,9 +269,10 @@ class PurchaseOrchestrator:
                 limits=limits,
                 policy_version="spending-policy-v1",
             )
-            if policy_result.decision is PolicyDecision.ALLOW:
+            combined_result = combine_with_advisory(policy_only_result, advisory)
+            if combined_result.decision is PolicyDecision.ALLOW:
                 self._daily_spend[key] = spent_today + amount.minor_units
-            return policy_result
+            return policy_only_result, combined_result
 
     def _resolve_action_merchant_id(
         self, tenant_id: str, action: ActionRequest, variant_id: str | None
@@ -954,43 +964,69 @@ class PurchaseOrchestrator:
                 rejection_reason="Evidence conflict detected (price/inventory mismatch)",
             )
 
-        # 5. Advisory Decision Intelligence (§28, §177 Vector 5)
+        # 5. Advisory Decision Intelligence (§28, §177 Vector 5, ADR-0015)
         decision_summary = None
         if self._decision_engine is not None:
+            t0 = time.perf_counter()
             try:
                 context = DecisionContext(
                     action_id=action.action_id,
                     tenant_id=tenant_id,
                     agent_id=action.agent_id,
                     amount=action.amount,
+                    merchant_id=resolved_merchant_id,
                     category=action.resource.type,
+                    product_title=product.name if product is not None else None,
+                    product_description=product.description if product is not None else None,
+                    merchant_name=merchant.name if merchant is not None else None,
+                    user_prompt=action.intent.purpose,
+                    protocol_text=action.intent.purpose,
                 )
                 decision_summary = self._decision_engine.evaluate(context)
-                jev_data: dict[str, Any] = {
-                    "recommendation": decision_summary.recommendation.value,
-                    "risk_level": decision_summary.risk_level.value,
-                    "confidence": decision_summary.confidence,
-                    "model_version": decision_summary.model_version,
-                    "prompt_version": decision_summary.prompt_version,
-                    "tool_policy_version": decision_summary.tool_policy_version,
-                    "policy_version": decision_summary.policy_version,
-                }
-                self._audit(
-                    AuditEventType.JEV_EVALUATED,
-                    action,
-                    tenant_id,
-                    actor=decision_summary.model_provider,
-                    data=jev_data,
-                    trace_id=trace_id,
-                )
             except Exception:
-                # Advisory AI provider failure handled gracefully (§2.2, §134)
-                # Advisory AI cannot crash execution or override deterministic policy
+                # Advisory AI provider failure handled fail-closed (§2.4, §134, ADR-0015)
                 logger.exception(
-                    "Advisory decision engine failed; continuing with deterministic policy",
+                    "Advisory decision engine failed; failing closed to fallback review",
                     extra={"action_id": action.action_id, "tenant_id": tenant_id},
                 )
-                decision_summary = None
+                decision_summary = Decision(
+                    decision_id=f"dec_fb_{uuid.uuid4().hex[:16]}",
+                    recommendation=DecisionRecommendation.REVIEW,
+                    risk_level=RiskLevel.HIGH,
+                    confidence=0.0,
+                    fallback=True,
+                    factors=(
+                        DecisionFactor(
+                            code="DECISION_ENGINE_EXCEPTION",
+                            description="Advisory decision engine raised an exception",
+                            weight=1.0,
+                        ),
+                    ),
+                    model_provider="decision_engine_fallback",
+                    model_version="fallback-v1",
+                )
+            latency_ms = round((time.perf_counter() - t0) * 1000.0, 2)
+            jev_data: dict[str, Any] = {
+                "recommendation": decision_summary.recommendation.value,
+                "risk_level": decision_summary.risk_level.value,
+                "confidence": decision_summary.confidence,
+                "model_version": decision_summary.model_version,
+                "prompt_version": decision_summary.prompt_version,
+                "tool_policy_version": decision_summary.tool_policy_version,
+                "policy_version": decision_summary.policy_version,
+                "latency_ms": latency_ms,
+                "fallback": decision_summary.fallback,
+                "factor_codes": [f.code for f in decision_summary.factors],
+                "factors": [{"code": f.code, "weight": f.weight} for f in decision_summary.factors],
+            }
+            self._audit(
+                AuditEventType.JEV_EVALUATED,
+                action,
+                tenant_id,
+                actor=decision_summary.model_provider,
+                data=jev_data,
+                trace_id=trace_id,
+            )
 
         # 6. Deterministic Spending Policy Evaluation (§18, §19)
         # Authoritative spending policy check
@@ -1013,11 +1049,12 @@ class PurchaseOrchestrator:
                 rejection_reason="Action has no amount specified",
             )
 
-        policy_result = self._check_and_allocate_daily_spend(
+        policy_only_result, combined_result = self._check_and_allocate_daily_spend(
             tenant_id=tenant_id,
             agent_id=action.agent_id,
             amount=action.amount,
             limits=limits,
+            advisory=decision_summary,
         )
         self._audit(
             AuditEventType.POLICY_EVALUATED,
@@ -1025,16 +1062,18 @@ class PurchaseOrchestrator:
             tenant_id,
             actor="policy_engine",
             data={
-                "decision": policy_result.decision.value,
-                "requires_approval": policy_result.requires_approval,
+                "decision": combined_result.decision.value,
+                "policy_only_decision": policy_only_result.decision.value,
+                "combined_decision": combined_result.decision.value,
+                "requires_approval": combined_result.requires_approval,
             },
             trace_id=trace_id,
         )
 
-        if policy_result.decision is PolicyDecision.DENY:
+        if combined_result.decision is PolicyDecision.DENY:
             reason_msg = (
-                policy_result.reasons[0].message
-                if policy_result.reasons
+                combined_result.reasons[0].message
+                if combined_result.reasons
                 else "Policy limit exceeded"
             )
             return PurchaseExecutionResult(
@@ -1047,11 +1086,16 @@ class PurchaseOrchestrator:
             )
 
         # 7. Human Approval Gating if REVIEW required (§20)
-        if policy_result.decision is PolicyDecision.REVIEW:
+        if combined_result.decision is PolicyDecision.REVIEW:
+            reason_msg = (
+                combined_result.reasons[-1].message
+                if combined_result.reasons
+                else "Amount exceeds autonomous threshold; awaiting human review"
+            )
             approval = self._approval_service.create_approval(
                 action=action,
                 tenant_id=tenant_id,
-                reason="Amount exceeds autonomous threshold; awaiting human review",
+                reason=reason_msg,
                 merchant_id=(
                     merchant.merchant_id
                     if merchant
@@ -1073,6 +1117,16 @@ class PurchaseOrchestrator:
                 decision=PolicyDecision.REVIEW,
                 approval=approval,
                 decision_summary=decision_summary,
+            )
+
+        if combined_result.decision is not PolicyDecision.ALLOW:
+            return PurchaseExecutionResult(
+                action_id=action.action_id,
+                tenant_id=tenant_id,
+                status=ActionStatus.FAILED,
+                decision=combined_result.decision,
+                decision_summary=decision_summary,
+                rejection_reason="Action policy evaluation did not allow execution",
             )
 
         # 8. Execution Pipeline (PolicyDecision.ALLOW)
@@ -1938,60 +1992,69 @@ class PurchaseOrchestrator:
         if self._cart_repo is None:
             raise InvalidCommerceError("Cart repository not configured")
 
-        cart = self._load_cart_or_fail(tenant_id, cart_id)
-        action = self._build_cart_action(
-            action_id=f"act_{uuid.uuid4().hex[:12]}",
-            action="cart",
-            tenant_id=tenant_id,
-            principal_id=cart.principal_id,
-            agent_id=cart.agent_id,
-            cart_id=cart_id,
-        )
-
-        agent = None
-        if self._agent_repo is not None:
-            agent = self._agent_repo.get(tenant_id, cart.agent_id)
-        if agent is None:
-            raise InvalidIdentityError(f"Agent '{cart.agent_id}' not found in tenant '{tenant_id}'")
-        self._auth_service.authorize_action(agent, action, tenant_id)
-
-        variant = (
-            self._variant_repo.get(tenant_id, variant_id)
-            if self._variant_repo is not None
-            else None
-        )
-        if variant is None:
-            raise InvalidCommerceError(f"Variant '{variant_id}' not found in tenant '{tenant_id}'")
-        product = (
-            self._product_repo.get(tenant_id, variant.product_id)
-            if self._product_repo is not None
-            else None
-        )
-        if product is None:
-            raise InvalidCommerceError(
-                f"Product '{variant.product_id}' not found in tenant '{tenant_id}'"
+        with self._cart_checkout_lock(tenant_id, cart_id):
+            cart = self._load_cart_or_fail(tenant_id, cart_id)
+            if cart.status is not CartStatus.ACTIVE:
+                raise InvalidCommerceError(
+                    f"Cannot modify cart '{cart_id}' in status '{cart.status.value}'; cart is not ACTIVE"
+                )
+            action = self._build_cart_action(
+                action_id=f"act_{uuid.uuid4().hex[:12]}",
+                action="cart",
+                tenant_id=tenant_id,
+                principal_id=cart.principal_id,
+                agent_id=cart.agent_id,
+                cart_id=cart_id,
             )
 
-        updated = cart.add_item(
-            variant_id=variant_id,
-            quantity=quantity,
-            merchant_id=product.merchant_id,
-        )
-        self._cart_repo.save(tenant_id, updated)
-        self._audit(
-            AuditEventType.ACTION_REQUESTED,
-            action,
-            tenant_id,
-            actor=cart.agent_id,
-            data={
-                "action": "cart_add_item",
-                "cart_id": cart_id,
-                "variant_id": variant_id,
-                "quantity": quantity,
-            },
-            trace_id=trace_id,
-        )
-        return updated
+            agent = None
+            if self._agent_repo is not None:
+                agent = self._agent_repo.get(tenant_id, cart.agent_id)
+            if agent is None:
+                raise InvalidIdentityError(
+                    f"Agent '{cart.agent_id}' not found in tenant '{tenant_id}'"
+                )
+            self._auth_service.authorize_action(agent, action, tenant_id)
+
+            variant = (
+                self._variant_repo.get(tenant_id, variant_id)
+                if self._variant_repo is not None
+                else None
+            )
+            if variant is None:
+                raise InvalidCommerceError(
+                    f"Variant '{variant_id}' not found in tenant '{tenant_id}'"
+                )
+            product = (
+                self._product_repo.get(tenant_id, variant.product_id)
+                if self._product_repo is not None
+                else None
+            )
+            if product is None:
+                raise InvalidCommerceError(
+                    f"Product '{variant.product_id}' not found in tenant '{tenant_id}'"
+                )
+
+            updated = cart.add_item(
+                variant_id=variant_id,
+                quantity=quantity,
+                merchant_id=product.merchant_id,
+            )
+            self._cart_repo.save(tenant_id, updated)
+            self._audit(
+                AuditEventType.ACTION_REQUESTED,
+                action,
+                tenant_id,
+                actor=cart.agent_id,
+                data={
+                    "action": "cart_add_item",
+                    "cart_id": cart_id,
+                    "variant_id": variant_id,
+                    "quantity": quantity,
+                },
+                trace_id=trace_id,
+            )
+            return updated
 
     def remove_cart_item(
         self,
@@ -2004,34 +2067,41 @@ class PurchaseOrchestrator:
         if self._cart_repo is None:
             raise InvalidCommerceError("Cart repository not configured")
 
-        cart = self._load_cart_or_fail(tenant_id, cart_id)
-        action = self._build_cart_action(
-            action_id=f"act_{uuid.uuid4().hex[:12]}",
-            action="cart",
-            tenant_id=tenant_id,
-            principal_id=cart.principal_id,
-            agent_id=cart.agent_id,
-            cart_id=cart_id,
-        )
+        with self._cart_checkout_lock(tenant_id, cart_id):
+            cart = self._load_cart_or_fail(tenant_id, cart_id)
+            if cart.status is not CartStatus.ACTIVE:
+                raise InvalidCommerceError(
+                    f"Cannot modify cart '{cart_id}' in status '{cart.status.value}'; cart is not ACTIVE"
+                )
+            action = self._build_cart_action(
+                action_id=f"act_{uuid.uuid4().hex[:12]}",
+                action="cart",
+                tenant_id=tenant_id,
+                principal_id=cart.principal_id,
+                agent_id=cart.agent_id,
+                cart_id=cart_id,
+            )
 
-        agent = None
-        if self._agent_repo is not None:
-            agent = self._agent_repo.get(tenant_id, cart.agent_id)
-        if agent is None:
-            raise InvalidIdentityError(f"Agent '{cart.agent_id}' not found in tenant '{tenant_id}'")
-        self._auth_service.authorize_action(agent, action, tenant_id)
+            agent = None
+            if self._agent_repo is not None:
+                agent = self._agent_repo.get(tenant_id, cart.agent_id)
+            if agent is None:
+                raise InvalidIdentityError(
+                    f"Agent '{cart.agent_id}' not found in tenant '{tenant_id}'"
+                )
+            self._auth_service.authorize_action(agent, action, tenant_id)
 
-        updated = cart.remove_item(variant_id)
-        self._cart_repo.save(tenant_id, updated)
-        self._audit(
-            AuditEventType.ACTION_REQUESTED,
-            action,
-            tenant_id,
-            actor=cart.agent_id,
-            data={"action": "cart_remove_item", "cart_id": cart_id, "variant_id": variant_id},
-            trace_id=trace_id,
-        )
-        return updated
+            updated = cart.remove_item(variant_id)
+            self._cart_repo.save(tenant_id, updated)
+            self._audit(
+                AuditEventType.ACTION_REQUESTED,
+                action,
+                tenant_id,
+                actor=cart.agent_id,
+                data={"action": "cart_remove_item", "cart_id": cart_id, "variant_id": variant_id},
+                trace_id=trace_id,
+            )
+            return updated
 
     def get_cart_payload(self, tenant_id: str, cart_id: str) -> dict[str, Any] | None:
         """Return a read-only view of a cart with live prices and availability (ADR-0006)."""
@@ -2331,18 +2401,22 @@ class PurchaseOrchestrator:
                 status=ActionStatus.FAILED,
                 decision=PolicyDecision.DENY,
                 cart=cart,
-                rejection_reason=f"Cart is in status '{cart.status.value}', not ACTIVE",
+                rejection_reason=f"Cart '{cart_id}' is not ACTIVE (status: {cart.status.value})",
             )
-        if self._cart_repo is not None and not self._cart_repo.mark_processing(tenant_id, cart_id):
-            current_cart = self._cart_repo.get(tenant_id, cart_id)
-            status_str = current_cart.status.value if current_cart else "UNKNOWN"
+        claim_id = f"claim_{uuid.uuid4().hex}"
+        claimed = (
+            self._cart_repo.claim_for_checkout(tenant_id, cart_id, claim_id, now=datetime.now(UTC))
+            if self._cart_repo is not None
+            else True
+        )
+        if not claimed:
             return CartCheckoutResult(
                 action_id=action.action_id,
                 tenant_id=tenant_id,
                 status=ActionStatus.FAILED,
                 decision=PolicyDecision.DENY,
-                cart=current_cart,
-                rejection_reason=f"Cart '{cart_id}' is already being processed or checked out (status: {status_str})",
+                cart=cart,
+                rejection_reason=f"Cart '{cart_id}' checkout is already in progress",
             )
 
         if not cart.items:
@@ -2498,11 +2572,12 @@ class PurchaseOrchestrator:
             if perms is not None:
                 limits = perms.limits
 
-        policy_result = self._check_and_allocate_daily_spend(
+        policy_only_result, combined_result = self._check_and_allocate_daily_spend(
             tenant_id=tenant_id,
             agent_id=action.agent_id,
             amount=action.amount,
             limits=limits,
+            advisory=decision_summary,
         )
         self._audit(
             AuditEventType.POLICY_EVALUATED,
@@ -2510,19 +2585,21 @@ class PurchaseOrchestrator:
             tenant_id,
             actor="policy_engine",
             data={
-                "decision": policy_result.decision.value,
-                "requires_approval": policy_result.requires_approval,
+                "decision": combined_result.decision.value,
+                "policy_only_decision": policy_only_result.decision.value,
+                "combined_decision": combined_result.decision.value,
+                "requires_approval": combined_result.requires_approval,
                 "cart_id": cart_id,
             },
             trace_id=trace_id,
         )
 
-        if policy_result.decision is PolicyDecision.DENY:
+        if combined_result.decision is PolicyDecision.DENY:
             if self._cart_repo is not None:
                 self._cart_repo.mark_active(tenant_id, cart_id)
             reason_msg = (
-                policy_result.reasons[0].message
-                if policy_result.reasons
+                combined_result.reasons[0].message
+                if combined_result.reasons
                 else "Policy limit exceeded"
             )
             return CartCheckoutResult(
@@ -2535,13 +2612,18 @@ class PurchaseOrchestrator:
                 rejection_reason=reason_msg,
             )
 
-        if policy_result.decision is PolicyDecision.REVIEW:
+        if combined_result.decision is PolicyDecision.REVIEW:
             if self._cart_repo is not None:
                 self._cart_repo.mark_active(tenant_id, cart_id)
+            reason_msg = (
+                combined_result.reasons[-1].message
+                if combined_result.reasons
+                else "Cart total exceeds autonomous threshold; awaiting human review"
+            )
             approval = self._approval_service.create_approval(
                 action=action,
                 tenant_id=tenant_id,
-                reason="Cart total exceeds autonomous threshold; awaiting human review",
+                reason=reason_msg,
                 merchant_id=merchant_id,
             )
             self._audit(
@@ -2674,9 +2756,10 @@ class PurchaseOrchestrator:
         total: Money,
         trace_id: str | None,
     ) -> Decision | None:
-        """Run the advisory decision engine on the cart total (§28, §177 Vector 5)."""
+        """Run the advisory decision engine on the cart total (§28, §177 Vector 5, ADR-0015)."""
         if self._decision_engine is None:
             return None
+        t0 = time.perf_counter()
         try:
             context = DecisionContext(
                 action_id=action.action_id,
@@ -2684,31 +2767,53 @@ class PurchaseOrchestrator:
                 agent_id=action.agent_id,
                 amount=total,
                 category="cart",
+                user_prompt=action.intent.purpose,
+                protocol_text=action.intent.purpose,
             )
             decision_summary = self._decision_engine.evaluate(context)
-            self._audit(
-                AuditEventType.JEV_EVALUATED,
-                action,
-                tenant_id,
-                actor=decision_summary.model_provider,
-                data={
-                    "recommendation": decision_summary.recommendation.value,
-                    "risk_level": decision_summary.risk_level.value,
-                    "confidence": decision_summary.confidence,
-                    "model_version": decision_summary.model_version,
-                    "prompt_version": decision_summary.prompt_version,
-                    "tool_policy_version": decision_summary.tool_policy_version,
-                    "policy_version": decision_summary.policy_version,
-                },
-                trace_id=trace_id,
-            )
-            return decision_summary
         except Exception:
             logger.exception(
-                "Advisory decision engine failed; continuing with deterministic policy",
+                "Advisory decision engine failed; failing closed to fallback review",
                 extra={"action_id": action.action_id, "tenant_id": tenant_id},
             )
-            return None
+            decision_summary = Decision(
+                decision_id=f"dec_fb_{uuid.uuid4().hex[:16]}",
+                recommendation=DecisionRecommendation.REVIEW,
+                risk_level=RiskLevel.HIGH,
+                confidence=0.0,
+                fallback=True,
+                factors=(
+                    DecisionFactor(
+                        code="DECISION_ENGINE_EXCEPTION",
+                        description="Advisory decision engine raised an exception",
+                        weight=1.0,
+                    ),
+                ),
+                model_provider="decision_engine_fallback",
+                model_version="fallback-v1",
+            )
+        latency_ms = round((time.perf_counter() - t0) * 1000.0, 2)
+        self._audit(
+            AuditEventType.JEV_EVALUATED,
+            action,
+            tenant_id,
+            actor=decision_summary.model_provider,
+            data={
+                "recommendation": decision_summary.recommendation.value,
+                "risk_level": decision_summary.risk_level.value,
+                "confidence": decision_summary.confidence,
+                "model_version": decision_summary.model_version,
+                "prompt_version": decision_summary.prompt_version,
+                "tool_policy_version": decision_summary.tool_policy_version,
+                "policy_version": decision_summary.policy_version,
+                "latency_ms": latency_ms,
+                "fallback": decision_summary.fallback,
+                "factor_codes": [f.code for f in decision_summary.factors],
+                "factors": [{"code": f.code, "weight": f.weight} for f in decision_summary.factors],
+            },
+            trace_id=trace_id,
+        )
+        return decision_summary
 
     def execute_approved_cart_purchase(
         self,
@@ -2809,18 +2914,22 @@ class PurchaseOrchestrator:
                 status=ActionStatus.FAILED,
                 decision=PolicyDecision.DENY,
                 cart=cart,
-                rejection_reason=f"Cart is in status '{cart.status.value}', not ACTIVE",
+                rejection_reason=f"Cart '{cart_id}' is not ACTIVE (status: {cart.status.value})",
             )
-        if self._cart_repo is not None and not self._cart_repo.mark_processing(tenant_id, cart_id):
-            current_cart = self._cart_repo.get(tenant_id, cart_id)
-            status_str = current_cart.status.value if current_cart else "UNKNOWN"
+        claim_id = f"claim_{uuid.uuid4().hex}"
+        claimed = (
+            self._cart_repo.claim_for_checkout(tenant_id, cart_id, claim_id, now=datetime.now(UTC))
+            if self._cart_repo is not None
+            else True
+        )
+        if not claimed:
             return CartCheckoutResult(
                 action_id=action.action_id,
                 tenant_id=tenant_id,
                 status=ActionStatus.FAILED,
                 decision=PolicyDecision.DENY,
-                cart=current_cart,
-                rejection_reason=f"Cart '{cart_id}' is already being processed or checked out (status: {status_str})",
+                cart=cart,
+                rejection_reason=f"Cart '{cart_id}' checkout is already in progress",
             )
         if not cart.items:
             if self._cart_repo is not None:

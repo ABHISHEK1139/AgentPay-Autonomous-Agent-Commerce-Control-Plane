@@ -3,6 +3,9 @@
 from __future__ import annotations
 
 import logging
+import threading
+import time
+from collections.abc import Callable
 from datetime import UTC, datetime
 from typing import Any
 
@@ -18,8 +21,22 @@ logger = logging.getLogger(__name__)
 class SqlAlchemyEmergencyPauseRepository(EmergencyPauseStore):
     """Database-backed emergency pause repository ensuring cluster-wide coordination."""
 
-    def __init__(self, session_factory: sessionmaker[Any]) -> None:
+    def __init__(
+        self,
+        session_factory: sessionmaker[Any],
+        *,
+        cache_ttl_seconds: float = 0.0,
+        time_func: Callable[[], float] | None = None,
+    ) -> None:
         self._session_factory = session_factory
+        self._cache_ttl_seconds = max(0.0, float(cache_ttl_seconds))
+        self._time_func: Callable[[], float] = time_func or time.monotonic
+        self._cache_lock = threading.Lock()
+        self._cached_status: tuple[float, dict[str, Any]] | None = None
+
+    def _invalidate_cache(self) -> None:
+        with self._cache_lock:
+            self._cached_status = None
 
     def _normalize_scope(self, scope: str) -> str:
         s = scope.strip() if scope else "ALL"
@@ -33,6 +50,9 @@ class SqlAlchemyEmergencyPauseRepository(EmergencyPauseStore):
     def is_globally_paused(self) -> bool:
         """Return True if global 'ALL' pause is active. Fails closed on database outage."""
         try:
+            if self._cache_ttl_seconds > 0:
+                status = self.get_status()
+                return "ALL" in status.get("scopes", [])
             with self._session_factory() as session:
                 stmt = select(EmergencyPauseRecordModel).where(
                     EmergencyPauseRecordModel.scope == "ALL",
@@ -41,12 +61,22 @@ class SqlAlchemyEmergencyPauseRepository(EmergencyPauseStore):
                 row = session.execute(stmt).scalar_one_or_none()
                 return row is not None
         except Exception as exc:
+            self._invalidate_cache()
             logger.error("Failed to query global emergency pause state; failing closed: %s", exc)
             return True  # Fail closed (§2.4, AP-008)
 
     def is_paused_for(self, tenant_id: str = "") -> bool:
         """Return True if tenant or global pause is active. Fails closed on database outage."""
         try:
+            if self._cache_ttl_seconds > 0:
+                status = self.get_status()
+                scopes = set(status.get("scopes", []))
+                if "ALL" in scopes:
+                    return True
+                if not tenant_id:
+                    return False
+                clean = tenant_id.strip()
+                return clean in scopes or f"tenant:{clean}" in scopes
             with self._session_factory() as session:
                 stmt_global = select(EmergencyPauseRecordModel).where(
                     EmergencyPauseRecordModel.scope == "ALL",
@@ -59,13 +89,14 @@ class SqlAlchemyEmergencyPauseRepository(EmergencyPauseStore):
                     return False
 
                 clean = tenant_id.strip()
-                scopes = [f"tenant:{clean}", clean]
+                candidate_scopes = [f"tenant:{clean}", clean]
                 stmt_tenant = select(EmergencyPauseRecordModel).where(
-                    EmergencyPauseRecordModel.scope.in_(scopes),
+                    EmergencyPauseRecordModel.scope.in_(candidate_scopes),
                     EmergencyPauseRecordModel.is_paused.is_(True),
                 )
                 return session.execute(stmt_tenant).scalar_one_or_none() is not None
         except Exception as exc:
+            self._invalidate_cache()
             logger.error(
                 "Failed to query emergency pause state for tenant %s; failing closed: %s",
                 tenant_id,
@@ -95,6 +126,7 @@ class SqlAlchemyEmergencyPauseRepository(EmergencyPauseStore):
             else:
                 session.add(EmergencyPauseRecordModel.from_domain(record))
             session.commit()
+        self._invalidate_cache()
         return record
 
     def resume(self, operator_id: str, scope: str = "ALL") -> PauseRecord:
@@ -138,9 +170,19 @@ class SqlAlchemyEmergencyPauseRepository(EmergencyPauseStore):
                         resumed_at=now,
                     )
             session.commit()
+        self._invalidate_cache()
         return record
 
     def get_status(self) -> dict[str, Any]:
+        if self._cache_ttl_seconds > 0:
+            now_mono = self._time_func()
+            with self._cache_lock:
+                if (
+                    self._cached_status is not None
+                    and (now_mono - self._cached_status[0]) < self._cache_ttl_seconds
+                ):
+                    return dict(self._cached_status[1])
+
         with self._session_factory() as session:
             stmt = select(EmergencyPauseRecordModel).where(
                 EmergencyPauseRecordModel.is_paused.is_(True)
@@ -160,9 +202,13 @@ class SqlAlchemyEmergencyPauseRepository(EmergencyPauseStore):
                     "active_scopes": sorted(active_scopes),
                 }
 
-            return {
+            result = {
                 "paused": is_paused,
                 "emergency_paused": is_paused,
                 "scopes": sorted(active_scopes),
                 "metadata": metadata,
             }
+        if self._cache_ttl_seconds > 0:
+            with self._cache_lock:
+                self._cached_status = (self._time_func(), dict(result))
+        return result

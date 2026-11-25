@@ -1,9 +1,15 @@
 # AgentPay Industrial Market Standards Compliance & Comprehensive Evaluation Report
 
-> **Document Status**: Authoritative Engineering & Standards Compliance Evaluation (Requirement R3)  
-> **Governing Specifications**: Requirement R3, `AGENTS.md` (§52–§65, §108, §122–§123, §144, §177), Spec Miner Survey Blueprint  
-> **Verified Evidence Base**: 977 Passed Unit/Integration Tests (`pytest`), 19 Passed Adversarial Stress Suites (`tests/adversarial/`), 7 Passed Web Accessibility/Integration Tests (`node --test`), CycloneDX 1.5 JSON SBOM & SLSA 1.2 Provenance Attestation (`scripts/generate_sbom.py --verify`), Standalone SHA-256 Chained Audit Verifier CLI (`scripts/verify_audit_chain.py`)  
-> **Last Updated**: 2026-11-18  
+> **Historical Snapshot Notice (Superseded by G1–G4 / M2d)**: This report records a historical `2026-11-18` pre-G1 evaluation snapshot (`977 Passed`, `ASVS v4.0.3`, `CycloneDX 1.5`, `58` currencies, `409 WEBHOOK_REPLAY_DETECTED`, and pre-ADR-0008 Razorpay timestamp behavior). Those sections have been **superseded** by `ADR-0008`–`ADR-0018`, `OWASP ASVS 5.0.0`, `CycloneDX 1.7` (59 components), SIX ISO 4217 Amendment 180 (`57` supported codes), and `1417` passing tests. For current verified evidence, consult:
+> - [`docs/security/standards-matrix.md`](standards-matrix.md) (including OWASP Agentic `ASI01`–`ASI10`)
+> - [`docs/security/asvs-5.0.0-mapping.md`](asvs-5.0.0-mapping.md)
+> - [`docs/engineering/current-state.md`](../engineering/current-state.md)
+> - [`docs/engineering/gap-closure-report.md`](../engineering/gap-closure-report.md)
+>
+> **Document Status**: Historical Engineering Evaluation Snapshot (2026-11-18)  
+> **Governing Specifications**: Requirement R3, `AGENTS.md` (§52–§65, §108, §122–§123, §144, §177)  
+> **Historical Evidence Base (2026-11-18)**: 977 Passed Unit/Integration Tests (`pytest`), 19 Passed Adversarial Stress Suites (`tests/adversarial/`), 7 Passed Web Accessibility/Integration Tests (`node --test`), CycloneDX 1.5 JSON SBOM & SLSA 1.2 Provenance Attestation (`scripts/generate_sbom.py --verify`), Standalone SHA-256 Chained Audit Verifier CLI (`scripts/verify_audit_chain.py`)  
+> **Last Updated**: 2026-11-18 (archived; see links above for 2026-11-25 M2d state)
 
 ---
 

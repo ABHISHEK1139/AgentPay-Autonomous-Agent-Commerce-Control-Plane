@@ -1,0 +1,48 @@
+{
+  "entity": "event",
+  "account_id": "acc_sample_merchant_01",
+  "event": "payment.authorized",
+  "contains": [
+    "payment"
+  ],
+  "payload": {
+    "payment": {
+      "entity": {
+        "id": "pay_sample_flow_01",
+        "entity": "payment",
+        "amount": 299900,
+        "currency": "INR",
+        "status": "authorized",
+        "order_id": "order_sample_flow_01",
+        "invoice_id": null,
+        "international": false,
+        "method": "card",
+        "amount_refunded": 0,
+        "refund_status": null,
+        "captured": false,
+        "description": "AgentPay Purchase Flow",
+        "card_id": "card_sample_01",
+        "bank": null,
+        "wallet": null,
+        "vpa": null,
+        "email": null,
+        "contact": null,
+        "notes": {
+          "tenant_id": "tenant_01"
+        },
+        "fee": null,
+        "tax": null,
+        "error_code": null,
+        "error_description": null,
+        "error_source": null,
+        "error_step": null,
+        "error_reason": null,
+        "acquirer_data": {
+          "auth_code": "654321"
+        },
+        "created_at": 1716982400
+      }
+    }
+  },
+  "created_at": 1716982400
+}

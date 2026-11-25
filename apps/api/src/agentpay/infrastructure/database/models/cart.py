@@ -24,6 +24,10 @@ class CartModel(Base):
     agent_id: Mapped[str] = mapped_column(String(64), nullable=False, index=True)
     merchant_id: Mapped[str | None] = mapped_column(String(64), nullable=True)
     status: Mapped[str] = mapped_column(String(32), default="ACTIVE", nullable=False)
+    checkout_claim_id: Mapped[str | None] = mapped_column(String(64), nullable=True)
+    checkout_claimed_at: Mapped[datetime | None] = mapped_column(
+        DateTime(timezone=True), nullable=True
+    )
     created_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True),
         default=lambda: datetime.now(UTC),
@@ -56,6 +60,10 @@ class CartModel(Base):
         if updated_at.tzinfo is None:
             updated_at = updated_at.replace(tzinfo=UTC)
 
+        claimed_at = self.checkout_claimed_at
+        if claimed_at is not None and claimed_at.tzinfo is None:
+            claimed_at = claimed_at.replace(tzinfo=UTC)
+
         return Cart(
             cart_id=self.cart_id,
             tenant_id=self.tenant_id,
@@ -68,6 +76,8 @@ class CartModel(Base):
             ),
             created_at=created_at,
             updated_at=updated_at,
+            checkout_claim_id=self.checkout_claim_id,
+            checkout_claimed_at=claimed_at,
         )
 
     @classmethod
@@ -82,6 +92,8 @@ class CartModel(Base):
             status=cart.status.value,
             created_at=cart.created_at,
             updated_at=cart.updated_at,
+            checkout_claim_id=cart.checkout_claim_id,
+            checkout_claimed_at=cart.checkout_claimed_at,
         )
         model.items = [
             CartItemModel(

@@ -1,0 +1,46 @@
+{
+  "entity": "event",
+  "account_id": "acc_sample_merchant_01",
+  "event": "payment.failed",
+  "contains": [
+    "payment"
+  ],
+  "payload": {
+    "payment": {
+      "entity": {
+        "id": "pay_sample_fail_01",
+        "entity": "payment",
+        "amount": 299900,
+        "currency": "INR",
+        "status": "failed",
+        "order_id": "order_sample_fail_01",
+        "invoice_id": null,
+        "international": false,
+        "method": "card",
+        "amount_refunded": 0,
+        "refund_status": null,
+        "captured": false,
+        "description": "AgentPay Failed Attempt",
+        "card_id": "card_sample_01",
+        "bank": null,
+        "wallet": null,
+        "vpa": null,
+        "email": null,
+        "contact": null,
+        "notes": {
+          "tenant_id": "tenant_01"
+        },
+        "fee": null,
+        "tax": null,
+        "error_code": "BAD_REQUEST_ERROR",
+        "error_description": "Payment was declined by the issuing bank",
+        "error_source": "bank",
+        "error_step": "payment_authorization",
+        "error_reason": "payment_failed",
+        "acquirer_data": {},
+        "created_at": 1716982410
+      }
+    }
+  },
+  "created_at": 1716982410
+}

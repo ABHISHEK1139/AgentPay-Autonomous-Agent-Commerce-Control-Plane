@@ -168,6 +168,6 @@ Tampering attempts with financial or audit ledgers trigger mandatory regulatory 
 ---
 
 ## 8. Related References & Runbooks
-- [02-emergency-kill-switch-runbook.md](file:///docs/runbooks/02-emergency-kill-switch-runbook.md) — Emergency pause protocol.
-- [09-disaster-recovery-failover-runbook.md](file:///docs/runbooks/09-disaster-recovery-failover-runbook.md) — Disaster recovery failover.
-- [docs/operations/backup-restore.md](file:///docs/operations/backup-restore.md) — Database and audit backup procedures.
+- [02-emergency-kill-switch-runbook.md](02-emergency-kill-switch-runbook.md) — Emergency pause protocol.
+- [09-disaster-recovery-failover-runbook.md](09-disaster-recovery-failover-runbook.md) — Disaster recovery failover.
+- [docs/operations/backup-restore.md](../operations/backup-restore.md) — Database and audit backup procedures.

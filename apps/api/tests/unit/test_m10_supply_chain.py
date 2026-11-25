@@ -117,9 +117,15 @@ def test_web_index_html_has_csp_and_sri() -> None:
                 f'External script tag {tag} must specify crossorigin="anonymous"'
             )
 
-    assert external_scripts_found >= 1, (
-        "At least one external script should be tested (Tailwind CDN)"
-    )
+    # Either external scripts must be version-pinned with SRI, or no external scripts
+    # may be loaded and CSP must enforce strict script-src 'self' without 'unsafe-inline'.
+    if external_scripts_found == 0:
+        assert "script-src 'self'" in csp_policy, (
+            "Self-hosted index.html with zero external scripts must restrict script-src to 'self'"
+        )
+        assert "'unsafe-inline'" not in csp_policy, (
+            "Hardened CSP without CDN scripts must not allow 'unsafe-inline'"
+        )
 
 
 def test_vite_config_security_headers() -> None:
