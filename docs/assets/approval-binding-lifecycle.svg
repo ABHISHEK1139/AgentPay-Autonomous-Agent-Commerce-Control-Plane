@@ -163,16 +163,18 @@
         Human Approver Action:
       </text>
       <text x="10" y="38" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif" font-size="11" fill="#34D399">
-        APPROVE [Signature Signed]
+        APPROVE (recorded in DB)
       </text>
 
-      <rect y="64" width="218" height="85" rx="8" fill="#0F172A" stroke="#D97706" stroke-width="1"/>
-      <text x="10" y="22" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif" font-size="11" font-weight="700" fill="#FDE68A">
-        Approval Record Binding:
-      </text>
-      <text x="10" y="42" font-family="ui-monospace, monospace" font-size="10" fill="#94A3B8">token: "appr_tok_8f12a"</text>
-      <text x="10" y="58" font-family="ui-monospace, monospace" font-size="10" fill="#94A3B8">status: PENDING_USE</text>
-      <text x="10" y="74" font-family="ui-monospace, monospace" font-size="10" fill="#38BDF8">binds_all_9_fields: TRUE</text>
+      <g transform="translate(0, 64)">
+        <rect width="218" height="85" rx="8" fill="#0F172A" stroke="#D97706" stroke-width="1"/>
+        <text x="10" y="22" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif" font-size="11" font-weight="700" fill="#FDE68A">
+          Approval Record Binding:
+        </text>
+        <text x="10" y="42" font-family="ui-monospace, monospace" font-size="10" fill="#94A3B8">token: "appr_tok_8f12a"</text>
+        <text x="10" y="58" font-family="ui-monospace, monospace" font-size="10" fill="#94A3B8">status: PENDING_USE</text>
+        <text x="10" y="74" font-family="ui-monospace, monospace" font-size="10" fill="#38BDF8">binds_all_9_fields: TRUE</text>
+      </g>
 
       <text y="172" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif" font-size="11" fill="#94A3B8">
         Single-Use Atomic Lock (§20)

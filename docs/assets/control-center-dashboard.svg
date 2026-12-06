@@ -78,24 +78,32 @@
   <!-- KPI / Telemetry Row -->
   <g transform="translate(24, 70)">
     <!-- KPI 1 -->
-    <rect x="0" y="0" width="248" height="62" rx="8" fill="#0F172A" stroke="#1E293B" stroke-width="1.5"/>
-    <text x="16" y="20" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif" font-size="11" font-weight="600" fill="#64748B">24H AGENT SETTLEMENT</text>
-    <text x="16" y="46" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif" font-size="20" font-weight="800" fill="#F8FAFC">₹ 4,82,300 <tspan font-size="11" font-weight="600" fill="#10B981">↑ 12%</tspan></text>
+    <g>
+      <rect width="248" height="62" rx="8" fill="#0F172A" stroke="#1E293B" stroke-width="1.5"/>
+      <text x="16" y="20" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif" font-size="11" font-weight="600" fill="#64748B">24H AGENT SETTLEMENT</text>
+      <text x="16" y="46" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif" font-size="20" font-weight="800" fill="#F8FAFC">₹ 4,82,300 <tspan font-size="11" font-weight="600" fill="#10B981">↑ 12%</tspan></text>
+    </g>
 
     <!-- KPI 2 -->
-    <rect x="264" y="0" width="248" height="62" rx="8" fill="#0F172A" stroke="#1E293B" stroke-width="1.5"/>
-    <text x="16" y="20" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif" font-size="11" font-weight="600" fill="#64748B">POLICY PASS RATE</text>
-    <text x="16" y="46" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif" font-size="20" font-weight="800" fill="#10B981">97.8% <tspan font-size="11" font-weight="500" fill="#94A3B8">autonomous</tspan></text>
+    <g transform="translate(264, 0)">
+      <rect width="248" height="62" rx="8" fill="#0F172A" stroke="#1E293B" stroke-width="1.5"/>
+      <text x="16" y="20" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif" font-size="11" font-weight="600" fill="#64748B">POLICY PASS RATE</text>
+      <text x="16" y="46" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif" font-size="20" font-weight="800" fill="#10B981">97.8% <tspan font-size="11" font-weight="500" fill="#94A3B8">autonomous</tspan></text>
+    </g>
 
     <!-- KPI 3 -->
-    <rect x="528" y="0" width="248" height="62" rx="8" fill="#0F172A" stroke="#1E293B" stroke-width="1.5"/>
-    <text x="16" y="20" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif" font-size="11" font-weight="600" fill="#64748B">PENDING HUMAN REVIEW</text>
-    <text x="16" y="46" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif" font-size="20" font-weight="800" fill="#F59E0B">2 Actions <tspan font-size="11" font-weight="500" fill="#FDE68A">(&gt; ₹5,000 threshold)</tspan></text>
+    <g transform="translate(528, 0)">
+      <rect width="248" height="62" rx="8" fill="#0F172A" stroke="#1E293B" stroke-width="1.5"/>
+      <text x="16" y="20" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif" font-size="11" font-weight="600" fill="#64748B">PENDING HUMAN REVIEW</text>
+      <text x="16" y="46" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif" font-size="20" font-weight="800" fill="#F59E0B">2 Actions <tspan font-size="11" font-weight="500" fill="#FDE68A">(&gt; ₹5,000 threshold)</tspan></text>
+    </g>
 
     <!-- KPI 4 -->
-    <rect x="792" y="0" width="260" height="62" rx="8" fill="#0F172A" stroke="#1E293B" stroke-width="1.5"/>
-    <text x="16" y="20" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif" font-size="11" font-weight="600" fill="#64748B">AUDIT CHAIN INTEGRITY</text>
-    <text x="16" y="46" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif" font-size="20" font-weight="800" fill="#38BDF8">100% VALID <tspan font-size="11" font-weight="500" fill="#94A3B8">(SHA-256)</tspan></text>
+    <g transform="translate(792, 0)">
+      <rect width="260" height="62" rx="8" fill="#0F172A" stroke="#1E293B" stroke-width="1.5"/>
+      <text x="16" y="20" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif" font-size="11" font-weight="600" fill="#64748B">AUDIT CHAIN INTEGRITY</text>
+      <text x="16" y="46" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif" font-size="20" font-weight="800" fill="#38BDF8">100% VALID <tspan font-size="11" font-weight="500" fill="#94A3B8">(SHA-256)</tspan></text>
+    </g>
   </g>
 
   <!-- Left Column: Scenario Harness (§112) -->
@@ -189,31 +197,31 @@
       <g transform="translate(0, 44)" font-family="ui-monospace, monospace" font-size="11">
         <!-- Col 1 -->
         <text y="14" fill="#64748B">Agent ID:</text>
-        <text x="110" y="14" fill="#38BDF8">procure_bot_dev</text>
+        <text x="140" y="14" fill="#38BDF8">procure_bot_dev</text>
 
         <text y="34" fill="#64748B">Requested Item:</text>
-        <text x="110" y="34" fill="#F8FAFC">Crucial 64GB DDR5 RAM</text>
+        <text x="140" y="34" fill="#F8FAFC">Crucial 64GB DDR5 RAM</text>
 
         <text y="54" fill="#64748B">Verified Merchant:</text>
-        <text x="110" y="54" fill="#10B981">Crucial Direct (Whitelisted)</text>
+        <text x="140" y="54" fill="#10B981">Crucial Direct (Whitelisted)</text>
 
         <text y="74" fill="#64748B">Amount (Minor):</text>
-        <text x="110" y="74" fill="#F59E0B" font-weight="700">849900 INR (₹ 8,499.00)</text>
+        <text x="140" y="74" fill="#F59E0B" font-weight="700">849900 INR (₹ 8,499.00)</text>
 
         <text y="94" fill="#64748B">Catalog Price:</text>
-        <text x="110" y="94" fill="#E2E8F0">₹ 8,499.00 (verified 2m ago)</text>
+        <text x="140" y="94" fill="#E2E8F0">₹ 8,499.00 (verified 2m ago)</text>
 
         <text y="114" fill="#64748B">Risk Score:</text>
-        <text x="110" y="114" fill="#10B981">0.12 (LOW)</text>
+        <text x="140" y="114" fill="#10B981">0.12 (LOW)</text>
 
         <text y="134" fill="#64748B">Evidence Check:</text>
-        <text x="110" y="134" fill="#38BDF8">3 Independent sources match</text>
+        <text x="140" y="134" fill="#38BDF8">3 Independent sources match</text>
 
         <text y="154" fill="#64748B">UTC Day Budget:</text>
-        <text x="110" y="154" fill="#E2E8F0">₹ 41,501 / ₹ 50,000 remain</text>
+        <text x="140" y="154" fill="#E2E8F0">₹ 41,501 / ₹ 50,000 remain</text>
 
         <text y="174" fill="#64748B">9-Field Hash:</text>
-        <text x="110" y="174" fill="#A855F7">sha256:b7e3f8902c114...</text>
+        <text x="140" y="174" fill="#A855F7">sha256:b7e3f8902c114...</text>
       </g>
 
       <!-- Action Buttons -->
@@ -230,10 +238,12 @@
       </g>
 
       <!-- Binding Guarantee Footnote -->
-      <rect y="302" width="450" height="34" rx="6" fill="#0B132B" stroke="#1E293B" stroke-width="1"/>
-      <text x="12" y="22" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif" font-size="10" fill="#94A3B8">
-        🔒 Server-Side Binding: Approval binds to ₹ 8,499.00 and Crucial Direct.
-      </text>
+      <g transform="translate(0, 302)">
+        <rect width="450" height="34" rx="6" fill="#0B132B" stroke="#1E293B" stroke-width="1"/>
+        <text x="12" y="22" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif" font-size="10" fill="#94A3B8">
+          🔒 Server-Side Binding: Approval binds to ₹ 8,499.00 and Crucial Direct.
+        </text>
+      </g>
     </g>
   </g>
 
