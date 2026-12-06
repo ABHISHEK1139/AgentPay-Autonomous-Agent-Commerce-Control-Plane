@@ -12,8 +12,12 @@ Verifies the 7 core acceptance scenarios:
 
 from __future__ import annotations
 
+from concurrent.futures import ThreadPoolExecutor
+from dataclasses import replace
 from datetime import UTC, datetime, timedelta
+from threading import Barrier
 from typing import Any
+from unittest.mock import patch
 
 import pytest
 
@@ -40,6 +44,7 @@ from agentpay.adapters.mock.mock_decision_engine import MockDecisionEngine
 from agentpay.adapters.mock.mock_payment_provider import MockPaymentProvider
 from agentpay.application.services.approval_service import ApprovalService
 from agentpay.application.services.identity_service import AgentAuthorizationService
+from agentpay.application.services.reconciliation_service import PaymentReconciler
 from agentpay.application.use_cases.purchase_flow import (
     PurchaseOrchestrator,
 )
@@ -60,9 +65,9 @@ from agentpay.domain.commerce import (
     ProductVariant,
 )
 from agentpay.domain.errors import (
-    ApprovalBindingMismatchError,
     CrossTenantAccessError,
     IdempotencyConflictError,
+    IdempotencyInProgressError,
     PrivilegeEscalationAttemptError,
 )
 from agentpay.domain.evidence import EvidenceType
@@ -77,6 +82,18 @@ from agentpay.domain.identity import (
 from agentpay.domain.money import Money
 from agentpay.domain.payments import OrderStatus, PaymentAttempt, PaymentStatus
 from agentpay.domain.policy import PolicyDecision, SpendingLimits
+
+
+class _PendingPaymentProvider(MockPaymentProvider):
+    def __init__(self, status: PaymentStatus) -> None:
+        super().__init__()
+        self.pending_status = status
+
+    def create_payment(
+        self, tenant_id: str, intent_id: str, amount: Money, idempotency_key: str
+    ) -> PaymentAttempt:
+        attempt = super().create_payment(tenant_id, intent_id, amount, idempotency_key)
+        return replace(attempt, status=self.pending_status, failure_reason=None)
 
 
 def setup_orchestrator(
@@ -281,6 +298,78 @@ def test_scenario_1_autonomous_purchase_allow() -> None:
     assert audit_ledger.verify_chain("tenant_01") is True
 
 
+@pytest.mark.parametrize("pending_status", [PaymentStatus.CREATED, PaymentStatus.PENDING])
+def test_pending_payment_keeps_order_inventory_and_daily_allocation(
+    pending_status: PaymentStatus,
+) -> None:
+    """F-49: pending provider evidence must not complete an order or release its budget."""
+    (
+        orchestrator,
+        _,
+        _,
+        _,
+        _,
+        _,
+        _,
+        inventory_repo,
+        _,
+        _,
+        _,
+    ) = setup_orchestrator()
+    provider = _PendingPaymentProvider(pending_status)
+    orchestrator._payment_provider = provider
+
+    action = ActionRequest(
+        action_id=f"act_pending_{pending_status.value.lower()}",
+        tenant_id="tenant_01",
+        principal_id="user_01",
+        agent_id="agent_01",
+        domain="commerce",
+        action="purchase",
+        resource=ResourceRef(type="computers", id="prod_01"),
+        requested_at=datetime.now(UTC),
+        intent=Intent(purpose="pending payment truth"),
+        amount=Money(129900, "INR"),
+        authorization_mode=AuthorizationMode.AUTONOMOUS,
+    )
+    result = orchestrator.execute_purchase(
+        action=action, tenant_id="tenant_01", variant_id="var_01", quantity=1
+    )
+
+    assert result.status is ActionStatus.EXECUTING
+    assert result.order is not None
+    assert result.order.status is OrderStatus.PENDING_PAYMENT
+    assert result.payment is not None and result.payment.status is pending_status
+    inventory = inventory_repo.get("tenant_01", "var_01")
+    assert inventory is not None and inventory.reserved == 1
+    assert orchestrator._get_spent_today_minor("tenant_01", "agent_01") == 129900
+
+    payment_repo = orchestrator._payment_repo
+    order_repo = orchestrator._order_repo
+    assert payment_repo is not None
+    assert order_repo is not None
+    reconciler = PaymentReconciler(
+        payment_provider=provider,
+        payment_repo=payment_repo,
+        order_repo=order_repo,
+        inventory_repo=inventory_repo,
+    )
+    reconciled = reconciler.reconcile_webhook_event(
+        tenant_id="tenant_01",
+        event_type="payment.captured",
+        payload={
+            "provider": "mock_razorpay",
+            "attempt_id": result.payment.attempt_id,
+            "provider_payment_id": result.payment.provider_payment_id,
+            "amount_minor": 129900,
+            "currency": "INR",
+        },
+    )
+    assert reconciled["status"] == "PROCESSED"
+    stored_order = order_repo.get("tenant_01", result.order.order_id)
+    assert stored_order is not None and stored_order.status is OrderStatus.CONFIRMED
+
+
 def test_execute_purchase_persists_catalog_evidence_provenance() -> None:
     """Successful purchases persist immutable catalog evidence readable per product or variant (§32, §38)."""
     (orchestrator, _, _, _, _, _, _, _, _, _, _) = setup_orchestrator()
@@ -444,7 +533,9 @@ def test_scenario_2_approval_gated_flow() -> None:
         amount=Money(8000000, "INR"),  # ₹80,000
         authorization_mode=AuthorizationMode.SUPERVISED,
     )
-    with pytest.raises(ApprovalBindingMismatchError):
+    # The completed action's default idempotency key rejects the changed payload
+    # before the already-consumed approval can be examined or execution attempted.
+    with pytest.raises(IdempotencyConflictError):
         orchestrator.execute_approved_purchase(
             approval_id=result.approval.approval_id,
             action=tampered_action,
@@ -717,8 +808,8 @@ def test_scenario_7_privilege_escalation_denial() -> None:
         current_perms.assert_no_escalation(proposed_perms)
 
 
-def test_saga_compensation_payment_creation_failure_releases_inventory() -> None:
-    """When create_payment raises an exception, SAGA compensation must release reserved inventory and audit ORDER_CANCELLED."""
+def test_saga_payment_response_loss_retains_inventory_and_blocks_resubmission() -> None:
+    """ADR-0033: a captured payment with a lost response cannot authorize another submission."""
     (
         orchestrator,
         _,
@@ -738,7 +829,13 @@ def test_saga_compensation_payment_creation_failure_releases_inventory() -> None
     assert inv_before.available == 10
     assert inv_before.reserved == 0
 
+    original_create = payment_provider.create_payment
+    calls = 0
+
     def failing_create_payment(*args: Any, **kwargs: Any) -> PaymentAttempt:
+        nonlocal calls
+        calls += 1
+        original_create(*args, **kwargs)
         raise RuntimeError("Gateway connection dropped")
 
     payment_provider.create_payment = failing_create_payment  # type: ignore[method-assign]
@@ -765,17 +862,20 @@ def test_saga_compensation_payment_creation_failure_releases_inventory() -> None
             quantity=1,
         )
 
-    # Verify inventory was compensated back to available
+    with pytest.raises(IdempotencyInProgressError):
+        orchestrator.execute_purchase(action, "tenant_01", "var_01", quantity=1)
+    assert calls == 1 and len(payment_provider._attempts) == 1
+    assert orchestrator._get_spent_today_minor("tenant_01", "agent_01") == 129900
+    # The provider may have captured: retain the hold pending reconciliation.
     inv_after = inventory_repo.get("tenant_01", "var_01")
     assert inv_after is not None
     assert inv_after.available == 10
-    assert inv_after.reserved == 0
+    assert inv_after.reserved == 1
 
-    # Verify audit trail records compensation cancellation
+    # There is no evidence authorizing cancellation.
     events = audit_ledger.get_events("tenant_01")
     cancel_events = [e for e in events if e.event_type == AuditEventType.ORDER_CANCELLED]
-    assert len(cancel_events) == 1
-    assert "Gateway connection dropped" in str(cancel_events[0].data.get("reason"))
+    assert len(cancel_events) == 0
 
 
 def test_saga_compensation_order_save_failure_refunds_and_releases_inventory() -> None:
@@ -1200,3 +1300,191 @@ def test_b_idem_02_idempotency_currency_conflict() -> None:
             quantity=1,
             idempotency_key="idem_curr_key_01",
         )
+
+
+def test_purchase_retry_without_explicit_key_replays_one_order_and_payment() -> None:
+    """The generated application key must cover retries without an HTTP key."""
+    orchestrator, *_ = setup_orchestrator()
+    action = ActionRequest(
+        action_id="act_retry_without_key",
+        tenant_id="tenant_01",
+        principal_id="user_01",
+        agent_id="agent_01",
+        domain="commerce",
+        action="purchase",
+        resource=ResourceRef(type="product", id="prod_01"),
+        requested_at=datetime.now(UTC),
+        intent=Intent(purpose="retry default-idempotency test"),
+        amount=Money(minor_units=129900, currency="INR"),
+    )
+
+    first = orchestrator.execute_purchase(action, "tenant_01", "var_01")
+    second = orchestrator.execute_purchase(action, "tenant_01", "var_01")
+
+    assert first.payment is not None
+    assert second.payment is not None
+    assert second.payment.attempt_id == first.payment.attempt_id
+    assert first.order is not None
+    assert second.order is not None
+    assert second.order.order_id == first.order.order_id
+    order_repo = orchestrator._order_repo
+    assert order_repo is not None
+    assert len(order_repo.find_all_by_payment_attempt("tenant_01", first.payment.attempt_id)) == 1
+
+
+def test_retry_awaiting_approval_does_not_create_duplicate_approval() -> None:
+    """A retried review response must reuse its pending approval, not fan out approvals."""
+    (
+        orchestrator,
+        _,
+        _,
+        _,
+        _,
+        _,
+        variant_repo,
+        inventory_repo,
+        _,
+        _,
+        approval_repo,
+    ) = setup_orchestrator()
+    variant_repo.save(
+        "tenant_01",
+        ProductVariant(
+            variant_id="var_approval_retry",
+            product_id="prod_01",
+            sku="SKU-APPROVAL-RETRY",
+            name="Approval retry test",
+            price=Money(800000, "INR"),
+        ),
+    )
+    inventory_repo.save(
+        "tenant_01",
+        Inventory(
+            variant_id="var_approval_retry",
+            tenant_id="tenant_01",
+            available=5,
+            reserved=0,
+        ),
+    )
+    action = ActionRequest(
+        action_id="act_approval_retry",
+        tenant_id="tenant_01",
+        principal_id="user_01",
+        agent_id="agent_01",
+        domain="commerce",
+        action="purchase",
+        resource=ResourceRef(type="computers", id="prod_01"),
+        requested_at=datetime.now(UTC),
+        intent=Intent(purpose="approval retry"),
+        amount=Money(800000, "INR"),
+        authorization_mode=AuthorizationMode.SUPERVISED,
+    )
+
+    first = orchestrator.execute_purchase(
+        action, "tenant_01", "var_approval_retry", idempotency_key="idem_approval_retry"
+    )
+    second = orchestrator.execute_purchase(
+        action, "tenant_01", "var_approval_retry", idempotency_key="idem_approval_retry"
+    )
+
+    assert first.approval is not None and second.approval is not None
+    assert second.approval.approval_id == first.approval.approval_id
+    pending = approval_repo.list_pending("tenant_01")
+    assert [item.approval_id for item in pending].count(first.approval.approval_id) == 1
+
+
+def test_conflicting_concurrent_same_key_purchase_releases_losing_inventory() -> None:
+    """A changed request loses ownership before it can reserve inventory."""
+    orchestrator, _, _, _, _, _, _, inventory_repo, _, _, _ = setup_orchestrator()
+    barrier = Barrier(2)
+
+    orchestrator._idempotency_store = InMemoryIdempotencyStore()
+
+    def request(action_id: str) -> str:
+        action = ActionRequest(
+            action_id=action_id,
+            tenant_id="tenant_01",
+            principal_id="user_01",
+            agent_id="agent_01",
+            domain="commerce",
+            action="purchase",
+            resource=ResourceRef(type="product", id="prod_01"),
+            requested_at=datetime.now(UTC),
+            intent=Intent(purpose="concurrent conflicting-key test"),
+            amount=Money(129900, "INR"),
+        )
+        barrier.wait(timeout=5)
+        try:
+            result = orchestrator.execute_purchase(
+                action,
+                "tenant_01",
+                "var_01",
+                idempotency_key="idem_shared_concurrent",
+            )
+        except IdempotencyConflictError:
+            return "CONFLICT"
+        return result.status.value
+
+    with ThreadPoolExecutor(max_workers=2) as pool:
+        outcomes = list(pool.map(request, ("act_concurrent_a", "act_concurrent_b")))
+
+    assert outcomes.count("COMPLETED") == 1
+    assert outcomes.count("CONFLICT") == 1
+    inventory = inventory_repo.get("tenant_01", "var_01")
+    assert inventory is not None
+    assert inventory.reserved == 1
+
+
+def test_identical_concurrent_purchase_does_not_duplicate_inventory_or_orders() -> None:
+    """Concurrent identical retries must have a single financial lifecycle."""
+    orchestrator, _, _, _, _, _, _, inventory_repo, payment_provider, _, _ = setup_orchestrator()
+    barrier = Barrier(2)
+
+    orchestrator._idempotency_store = InMemoryIdempotencyStore()
+    action = ActionRequest(
+        action_id="act_identical_concurrent",
+        tenant_id="tenant_01",
+        principal_id="user_01",
+        agent_id="agent_01",
+        domain="commerce",
+        action="purchase",
+        resource=ResourceRef(type="product", id="prod_01"),
+        requested_at=datetime.now(UTC),
+        intent=Intent(purpose="concurrent identical retry test"),
+        amount=Money(129900, "INR"),
+    )
+
+    def request() -> str:
+        barrier.wait(timeout=5)
+        try:
+            result = orchestrator.execute_purchase(
+                action,
+                "tenant_01",
+                "var_01",
+                idempotency_key="idem_identical_concurrent",
+            )
+        except IdempotencyInProgressError:
+            return "IN_PROGRESS"
+        return result.status.value
+
+    with patch.object(
+        payment_provider, "create_payment", wraps=payment_provider.create_payment
+    ) as create:
+        with ThreadPoolExecutor(max_workers=2) as pool:
+            outcomes = list(pool.map(lambda _: request(), range(2)))
+        assert create.call_count == 1
+    assert outcomes.count(ActionStatus.COMPLETED.value) >= 1
+    assert set(outcomes) <= {ActionStatus.COMPLETED.value, "IN_PROGRESS"}
+    replay = orchestrator.execute_purchase(
+        action, "tenant_01", "var_01", idempotency_key="idem_identical_concurrent"
+    )
+    assert replay.payment is not None
+    inventory = inventory_repo.get("tenant_01", "var_01")
+    assert inventory is not None
+    assert inventory.reserved == 1
+    assert len(payment_provider._attempts) == 1
+    order_repo = orchestrator._order_repo
+    assert order_repo is not None
+    assert len(payment_provider._attempts) == 1
+    payment_attempt_id = next(iter(payment_provider._attempts.values())).attempt_id
+    assert len(order_repo.find_all_by_payment_attempt("tenant_01", payment_attempt_id)) == 1

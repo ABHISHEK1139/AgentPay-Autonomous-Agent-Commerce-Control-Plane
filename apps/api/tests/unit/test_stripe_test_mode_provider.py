@@ -113,15 +113,19 @@ def test_create_payment_auto_capture_success() -> None:
 
     def fake_transport(req: urllib.request.Request) -> tuple[int, bytes, dict[str, str]]:
         requests_log.append(req)
+        request_data = req.data if isinstance(req.data, bytes) else b""
+        form = urllib.parse.parse_qs(request_data.decode())
         resp_data = {
             "id": "pi_test_1234567890",
             "amount": 5000,
+            "amount_received": 5000,
             "currency": "usd",
             "status": "succeeded",
+            "livemode": False,
             "metadata": {
                 "tenant_id": "tenant_01",
                 "intent_id": "intent_01",
-                "attempt_id": "pay_test_01",
+                "attempt_id": form["metadata[attempt_id]"][0],
                 "idempotency_key": "idem_01",
             },
         }
@@ -149,15 +153,18 @@ def test_create_payment_auto_capture_success() -> None:
 
 def test_create_payment_manual_capture_success() -> None:
     def fake_transport(req: urllib.request.Request) -> tuple[int, bytes, dict[str, str]]:
+        request_data = req.data if isinstance(req.data, bytes) else b""
+        form = urllib.parse.parse_qs(request_data.decode())
         resp_data = {
             "id": "pi_test_manual_123",
             "amount": 5000,
             "currency": "usd",
             "status": "requires_capture",
+            "livemode": False,
             "metadata": {
                 "tenant_id": "tenant_01",
                 "intent_id": "intent_01",
-                "attempt_id": "pay_test_01",
+                "attempt_id": form["metadata[attempt_id]"][0],
                 "idempotency_key": "idem_01",
             },
         }
@@ -221,9 +228,12 @@ def test_get_payment_success() -> None:
             "amount": 2500,
             "currency": "usd",
             "status": "succeeded",
+            "amount_received": 2500,
+            "livemode": False,
             "metadata": {
                 "tenant_id": "tenant_01",
                 "intent_id": "intent_get_01",
+                "attempt_id": "pi_get_123",
                 "idempotency_key": "idem_get_01",
             },
         }
@@ -254,14 +264,13 @@ def test_get_payment_cross_tenant_denied() -> None:
         provider.get_payment("tenant_01", "pi_cross_123")
 
 
-def test_get_payment_timeout_returns_unknown() -> None:
+def test_get_payment_timeout_without_attempt_context_fails_closed() -> None:
     def timing_out_transport(_req: urllib.request.Request) -> tuple[int, bytes, dict[str, str]]:
         raise TimeoutError("timed out")
 
     provider = StripeTestModeProvider(api_key=VALID_TEST_KEY, transport=timing_out_transport)
-    attempt = provider.get_payment("tenant_01", "pi_timeout_123")
-    assert attempt.status == PaymentStatus.UNKNOWN
-    assert attempt.failure_reason == "Gateway timeout; reconciliation required"
+    with pytest.raises(InvalidPaymentError, match="context is unavailable"):
+        provider.get_payment("tenant_01", "pi_timeout_123")
 
 
 def test_capture_payment_flow() -> None:
@@ -276,9 +285,16 @@ def test_capture_payment_flow() -> None:
                     {
                         "id": "pi_cap_123",
                         "amount": 3000,
+                        "amount_received": 0,
                         "currency": "usd",
                         "status": "requires_capture",
-                        "metadata": {"tenant_id": "tenant_01"},
+                        "livemode": False,
+                        "metadata": {
+                            "tenant_id": "tenant_01",
+                            "intent_id": "intent_cap",
+                            "attempt_id": "pi_cap_123",
+                            "idempotency_key": "idem_cap",
+                        },
                     }
                 ).encode("utf-8"),
                 {},
@@ -290,9 +306,16 @@ def test_capture_payment_flow() -> None:
                     {
                         "id": "pi_cap_123",
                         "amount": 3000,
+                        "amount_received": 3000,
                         "currency": "usd",
                         "status": "succeeded",
-                        "metadata": {"tenant_id": "tenant_01"},
+                        "livemode": False,
+                        "metadata": {
+                            "tenant_id": "tenant_01",
+                            "intent_id": "intent_cap",
+                            "attempt_id": "pi_cap_123",
+                            "idempotency_key": "idem_cap",
+                        },
                     }
                 ).encode("utf-8"),
                 {},
@@ -315,7 +338,14 @@ def test_capture_payment_already_captured_is_idempotent() -> None:
                     "amount": 3000,
                     "currency": "usd",
                     "status": "succeeded",
-                    "metadata": {"tenant_id": "tenant_01"},
+                    "amount_received": 3000,
+                    "livemode": False,
+                    "metadata": {
+                        "tenant_id": "tenant_01",
+                        "intent_id": "intent_cap_done",
+                        "attempt_id": "pi_cap_done",
+                        "idempotency_key": "idem_cap_done",
+                    },
                 }
             ).encode("utf-8"),
             {},
@@ -336,7 +366,13 @@ def test_capture_payment_invalid_status_raises_error() -> None:
                     "amount": 3000,
                     "currency": "usd",
                     "status": "canceled",
-                    "metadata": {"tenant_id": "tenant_01"},
+                    "livemode": False,
+                    "metadata": {
+                        "tenant_id": "tenant_01",
+                        "intent_id": "intent_cap_failed",
+                        "attempt_id": "pi_cap_failed",
+                        "idempotency_key": "idem_cap_failed",
+                    },
                 }
             ).encode("utf-8"),
             {},
@@ -360,7 +396,14 @@ def test_refund_success() -> None:
                         "amount": 5000,
                         "currency": "usd",
                         "status": "succeeded",
-                        "metadata": {"tenant_id": "tenant_01"},
+                        "amount_received": 5000,
+                        "livemode": False,
+                        "metadata": {
+                            "tenant_id": "tenant_01",
+                            "intent_id": "intent_ref",
+                            "attempt_id": "pi_ref_123",
+                            "idempotency_key": "idem_ref",
+                        },
                     }
                 ).encode("utf-8"),
                 {},
@@ -377,6 +420,8 @@ def test_refund_success() -> None:
                         "amount": 2000,
                         "currency": "usd",
                         "status": "succeeded",
+                        "payment_intent": "pi_ref_123",
+                        "metadata": {"tenant_id": "tenant_01", "attempt_id": "pi_ref_123"},
                     }
                 ).encode("utf-8"),
                 {},
@@ -389,6 +434,90 @@ def test_refund_success() -> None:
     assert refund.amount == Money(2000, "USD")
     assert refund.reason == "requested_by_customer"
     assert refund.tenant_id == "tenant_01"
+
+
+@pytest.mark.parametrize(
+    "response, message",
+    [
+        ({"amount": 2000, "currency": "usd", "status": "succeeded"}, "refund id"),
+        ({"id": "  ", "amount": 2000, "currency": "usd", "status": "succeeded"}, "refund id"),
+        ({"id": "re_1", "amount": 1999, "currency": "usd", "status": "succeeded"}, "amount"),
+        ({"id": "re_1", "amount": 2000, "currency": "eur", "status": "succeeded"}, "currency"),
+        ({"id": "re_1", "amount": 2000, "currency": "usd", "status": "pending"}, "status"),
+        (
+            {
+                "id": "re_1",
+                "amount": 2000,
+                "currency": "usd",
+                "status": "succeeded",
+                "payment_intent": "pi_other",
+            },
+            "different payment intent",
+        ),
+        (
+            {
+                "id": "re_1",
+                "amount": 2000,
+                "currency": "usd",
+                "status": "succeeded",
+                "metadata": {"tenant_id": "tenant_01", "attempt_id": "pay_internal"},
+            },
+            "missing or references a different payment intent",
+        ),
+        (
+            {
+                "id": "re_1",
+                "amount": 2000,
+                "currency": "usd",
+                "status": "succeeded",
+                "payment_intent": "pi_ref_123",
+            },
+            "missing metadata",
+        ),
+        (
+            {
+                "id": "re_1",
+                "amount": 2000,
+                "currency": "usd",
+                "status": "succeeded",
+                "payment_intent": "pi_ref_123",
+                "metadata": {"tenant_id": "tenant_other", "attempt_id": "pay_internal"},
+            },
+            "metadata does not match",
+        ),
+    ],
+)
+def test_refund_rejects_unverified_provider_response(
+    response: dict[str, Any], message: str
+) -> None:
+    def transport(request: urllib.request.Request) -> tuple[int, bytes, dict[str, str]]:
+        if request.get_method() == "GET":
+            return (
+                200,
+                json.dumps(
+                    {
+                        "id": "pi_ref_123",
+                        "amount": 5000,
+                        "currency": "usd",
+                        "status": "succeeded",
+                        "amount_received": 5000,
+                        "livemode": False,
+                        "metadata": {
+                            "tenant_id": "tenant_01",
+                            "intent_id": "intent_ref",
+                            "attempt_id": "pay_internal",
+                            "idempotency_key": "idem_ref",
+                        },
+                    }
+                ).encode(),
+                {},
+            )
+        return 200, json.dumps(response).encode(), {}
+
+    provider = StripeTestModeProvider(api_key=VALID_TEST_KEY, transport=transport)
+    provider.register_provider_payment_id("pay_internal", "pi_ref_123")
+    with pytest.raises(InvalidPaymentError, match=message):
+        provider.refund("tenant_01", "pay_internal", Money(2000, "USD"), "reason")
 
 
 def test_refund_rejects_invalid_amounts() -> None:
@@ -407,7 +536,14 @@ def test_refund_rejects_excess_amount_or_currency_mismatch() -> None:
                     "amount": 5000,
                     "currency": "usd",
                     "status": "succeeded",
-                    "metadata": {"tenant_id": "tenant_01"},
+                    "amount_received": 5000,
+                    "livemode": False,
+                    "metadata": {
+                        "tenant_id": "tenant_01",
+                        "intent_id": "intent_ref",
+                        "attempt_id": "pi_ref_123",
+                        "idempotency_key": "idem_ref",
+                    },
                 }
             ).encode("utf-8"),
             {},

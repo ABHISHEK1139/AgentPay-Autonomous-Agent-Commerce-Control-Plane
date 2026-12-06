@@ -16,6 +16,7 @@ from __future__ import annotations
 
 import hashlib
 import uuid
+from contextlib import AbstractContextManager, nullcontext
 from datetime import UTC, datetime, timedelta
 from typing import Any
 
@@ -161,29 +162,33 @@ class AcpCheckoutSessionService:
             )
 
         if items is not None:
-            # Clear old items and add new items
-            for existing_item in list(cart.items):
-                self.orchestrator.remove_cart_item(
-                    tenant_id, cart.cart_id, existing_item.variant_id
-                )
-
-            for idx, item in enumerate(items):
-                variant_id = str(item.get("variant_id") or item.get("product_id") or "").strip()
-                if not variant_id:
-                    raise AcpSessionError(
-                        "MALFORMED_PAYLOAD", f"Item #{idx} missing variant_id/product_id"
+            # Validate every requested line before mutating anything (F-61, ADR-0025).
+            parsed_lines = _parse_requested_lines(items)
+            with self._cart_lock(tenant_id, cart.cart_id):
+                snapshot = self.cart_repo.get(tenant_id, cart.cart_id)
+                if snapshot is None:
+                    raise InvalidCommerceError(
+                        f"Backing cart '{cart.cart_id}' unexpectedly missing"
                     )
-                raw_qty = item.get("quantity", 1)
-                if isinstance(raw_qty, bool) or not isinstance(raw_qty, int) or raw_qty <= 0:
-                    raise AcpSessionError(
-                        "MALFORMED_PAYLOAD", f"Item #{idx} quantity must be a positive integer"
-                    )
-                self.orchestrator.add_cart_item(
-                    tenant_id=tenant_id,
-                    cart_id=cart.cart_id,
-                    variant_id=variant_id,
-                    quantity=raw_qty,
-                )
+                try:
+                    for existing_item in list(snapshot.items):
+                        self.orchestrator.remove_cart_item(
+                            tenant_id, cart.cart_id, existing_item.variant_id
+                        )
+                    for variant_id, quantity in parsed_lines:
+                        self.orchestrator.add_cart_item(
+                            tenant_id=tenant_id,
+                            cart_id=cart.cart_id,
+                            variant_id=variant_id,
+                            quantity=quantity,
+                        )
+                except Exception:
+                    # A rejected update leaves the original cart unchanged. Restore only while
+                    # the cart is still ACTIVE: a concurrent cancel/expire claim must win.
+                    current = self.cart_repo.get(tenant_id, cart.cart_id)
+                    if current is not None and current.status is CartStatus.ACTIVE:
+                        self.cart_repo.save(tenant_id, snapshot)
+                    raise
 
         updated_cart = self.cart_repo.get(tenant_id, cart.cart_id)
         if updated_cart is None:
@@ -236,7 +241,11 @@ class AcpCheckoutSessionService:
         # Calculate total from catalog
         cart_payload = self.orchestrator.get_cart_payload(tenant_id, cart.cart_id)
         total_minor = (cart_payload.get("total_minor") if cart_payload else 0) or 0
-        total_curr = (cart_payload.get("currency") if cart_payload else "INR") or "INR"
+        total_curr = cart_payload.get("currency") if cart_payload else None
+        if not isinstance(total_curr, str) or not total_curr.strip():
+            raise AcpSessionError(
+                "MISSING_CURRENCY", "Cannot complete a cart without an explicit currency"
+            )
         from agentpay.domain.money import Money
 
         cart_total = Money(total_minor, total_curr)
@@ -272,36 +281,102 @@ class AcpCheckoutSessionService:
         return session, result
 
     def cancel_session(self, tenant_id: str, session_id: str) -> tuple[AcpCheckoutSession, Cart]:
-        """Cancel an open checkout session."""
+        """Cancel an open checkout session.
+
+        The backing cart is taken out of ACTIVE with the atomic checkout claim before the
+        session is marked canceled, so a concurrent ``complete`` either already holds the
+        claim (this cancel fails with CHECKOUT_IN_PROGRESS) or finds the cart abandoned and
+        cannot charge it (F-61, ADR-0025).
+        """
         session, cart = self.get_session(tenant_id, session_id)
         if session.status == AcpSessionStatus.COMPLETED.value:
             raise AcpSessionStateError(
                 f"Cannot cancel completed session '{session_id}'", code="CANNOT_CANCEL_COMPLETED"
             )
-
         now = datetime.now(UTC)
+        cart = self._retire_backing_cart(
+            tenant_id, session_id, cart, now=now, completed_code="CANNOT_CANCEL_COMPLETED"
+        )
         session = session.with_status(AcpSessionStatus.CANCELED, updated_at=now)
         self.session_repo.save(tenant_id, session)
-
-        if cart.status == CartStatus.ACTIVE:
-            canceled_cart = cart.abandon(now=now)
-            self.cart_repo.save(tenant_id, canceled_cart)
-            cart = canceled_cart
-
         return session, cart
 
     def expire_session(self, tenant_id: str, session_id: str) -> tuple[AcpCheckoutSession, Cart]:
-        """Explicitly expire a checkout session."""
+        """Explicitly expire a checkout session and abandon its backing cart (F-61)."""
         session, cart = self.get_session(tenant_id, session_id)
         if session.status == AcpSessionStatus.COMPLETED.value:
             raise AcpSessionStateError(
                 f"Cannot expire completed session '{session_id}'", code="CANNOT_EXPIRE_COMPLETED"
             )
-
         now = datetime.now(UTC)
+        cart = self._retire_backing_cart(
+            tenant_id, session_id, cart, now=now, completed_code="CANNOT_EXPIRE_COMPLETED"
+        )
         session = session.with_status(AcpSessionStatus.EXPIRED, updated_at=now)
         self.session_repo.save(tenant_id, session)
         return session, cart
+
+    def _retire_backing_cart(
+        self,
+        tenant_id: str,
+        session_id: str,
+        cart: Cart,
+        *,
+        now: datetime,
+        completed_code: str,
+    ) -> Cart:
+        """Atomically move an ACTIVE backing cart to ABANDONED, failing if checkout owns it."""
+        if cart.status is CartStatus.ACTIVE:
+            claim_id = f"acp_retire_{uuid.uuid4().hex}"
+            if self.cart_repo.claim_for_checkout(tenant_id, cart.cart_id, claim_id, now=now):
+                claimed = self.cart_repo.get(tenant_id, cart.cart_id)
+                if claimed is None:
+                    raise InvalidCommerceError(
+                        f"Backing cart '{cart.cart_id}' unexpectedly missing"
+                    )
+                abandoned = claimed.mark_active(now=now).abandon(now=now)
+                self.cart_repo.save(tenant_id, abandoned)
+                return abandoned
+            refreshed = self.cart_repo.get(tenant_id, cart.cart_id)
+            if refreshed is None:
+                raise InvalidCommerceError(f"Backing cart '{cart.cart_id}' unexpectedly missing")
+            cart = refreshed
+        if cart.status is CartStatus.PROCESSING:
+            raise AcpSessionStateError(
+                f"Checkout of session '{session_id}' is in progress; retry after it finishes",
+                code="CHECKOUT_IN_PROGRESS",
+            )
+        if cart.status is CartStatus.CHECKED_OUT:
+            raise AcpSessionStateError(
+                f"Session '{session_id}' cart has already been checked out", code=completed_code
+            )
+        return cart
+
+    def _cart_lock(self, tenant_id: str, cart_id: str) -> AbstractContextManager[Any]:
+        """Return the orchestrator's per-cart lock (reentrant) or a no-op context."""
+        lock_factory = getattr(self.orchestrator, "_cart_checkout_lock", None)
+        if lock_factory is None:
+            return nullcontext()
+        lock: AbstractContextManager[Any] = lock_factory(tenant_id, cart_id)
+        return lock
+
+
+def _parse_requested_lines(items: list[dict[str, Any]]) -> list[tuple[str, int]]:
+    """Validate ACP request line items into (variant_id, quantity) pairs before any mutation."""
+    lines: list[tuple[str, int]] = []
+    for idx, item in enumerate(items):
+        if not isinstance(item, dict):
+            raise AcpSessionError("MALFORMED_PAYLOAD", f"Item #{idx} must be an object")
+        variant_id = str(item.get("variant_id") or item.get("product_id") or "").strip()
+        if not variant_id:
+            raise AcpSessionError("MALFORMED_PAYLOAD", f"Item #{idx} missing variant_id/product_id")
+        raw_qty = item.get("quantity", 1)
+        if isinstance(raw_qty, bool) or not isinstance(raw_qty, int) or raw_qty <= 0:
+            raise AcpSessionError(
+                "MALFORMED_PAYLOAD", f"Item #{idx} quantity must be a positive integer"
+            )
+        lines.append((variant_id, raw_qty))
+    return lines
 
 
 def to_acp_session_payload(
@@ -326,13 +401,16 @@ def to_acp_session_payload(
                 "sku": item.get("sku") or "",
                 "quantity": item.get("quantity") or 1,
                 "unit_price_minor": item.get("unit_price_minor") or 0,
-                "currency": (item.get("currency") or "INR").lower(),
+                "currency": item.get("currency").lower()
+                if isinstance(item.get("currency"), str) and item.get("currency")
+                else None,
                 "line_total_minor": item.get("line_total_minor") or 0,
             }
             for item in raw_items
         ]
         total_minor = cart_payload.get("total_minor") or 0
-        currency = (cart_payload.get("currency") or "INR").lower()
+        raw_currency = cart_payload.get("currency")
+        currency = raw_currency.lower() if isinstance(raw_currency, str) and raw_currency else None
     else:
         line_items = [
             {
@@ -342,13 +420,15 @@ def to_acp_session_payload(
                 "sku": getattr(item, "sku", ""),
                 "quantity": item.quantity,
                 "unit_price_minor": getattr(getattr(item, "unit_price", None), "minor_units", 0),
-                "currency": getattr(getattr(item, "unit_price", None), "currency", "inr").lower(),
+                "currency": getattr(getattr(item, "unit_price", None), "currency", None),
                 "line_total_minor": getattr(getattr(item, "line_total", None), "minor_units", 0),
             }
             for item in cart.items
         ]
         total_minor = getattr(getattr(cart, "total", None), "minor_units", 0)
-        currency = getattr(getattr(cart, "total", None), "currency", "inr").lower()
+        currency = getattr(getattr(cart, "total", None), "currency", None)
+        if isinstance(currency, str):
+            currency = currency.lower()
 
     return {
         "id": session.session_id,

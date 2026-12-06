@@ -18,6 +18,7 @@ from __future__ import annotations
 import base64
 import hashlib
 import hmac
+import http.client
 import json
 import socket
 import threading
@@ -151,6 +152,14 @@ def test_f17_strict_content_type_validation_on_mutating_requests() -> None:
     )
     assert res_valid.status_code == 201
 
+    res_valid_with_charset = client.request(
+        "POST",
+        "/agent/carts",
+        headers={"Content-Type": "application/json; charset=utf-8", "X-Tenant-ID": "tenant_01"},
+        json_body={"currency": "INR"},
+    )
+    assert res_valid_with_charset.status_code == 201
+
     # 2. Mutating request with invalid Content-Type returns 415
     res_invalid_ct = client.request(
         "POST",
@@ -178,6 +187,26 @@ def test_f17_strict_content_type_validation_on_mutating_requests() -> None:
         headers={"Content-Type": "text/plain", "X-Tenant-ID": "tenant_01"},
     )
     assert res_get.status_code == 200
+
+
+@pytest.mark.parametrize(
+    "content_type",
+    ["application/jsonp", "application/jsonx", "application/json-seq"],
+)
+def test_f17_rejects_non_json_media_types_with_json_prefix(content_type: str) -> None:
+    """A JSON-looking prefix is not the exact application/json media type."""
+    app = create_app(seed_demo_data=True)
+    client = ApiTestClient(app).as_agent()
+
+    response = client.request(
+        "POST",
+        "/agent/carts",
+        headers={"Content-Type": content_type, "X-Tenant-ID": "tenant_01"},
+        json_body={"currency": "INR"},
+    )
+
+    assert response.status_code == 415
+    assert response.body["error"]["code"] == "UNSUPPORTED_MEDIA_TYPE"
 
 
 # ---------------------------------------------------------------------------
@@ -291,7 +320,12 @@ def test_f20_server_read_timeout_and_slowloris_mitigation() -> None:
         handler_instance = MagicMock()
         handler_instance.command = "POST"
         handler_instance.path = "/api/v1/actions"
-        handler_instance.headers = {"Content-Length": "100", "Content-Type": "application/json"}
+        # BaseHTTPRequestHandler exposes headers as http.client.HTTPMessage; the framing
+        # check (ADR-0024) uses get_all to detect duplicate Content-Length values.
+        headers = http.client.HTTPMessage()
+        headers["Content-Length"] = "100"
+        headers["Content-Type"] = "application/json"
+        handler_instance.headers = headers
         handler_instance.rfile.read.side_effect = TimeoutError("Timed out waiting for bytes")
         handler_instance.wfile = MagicMock()
 

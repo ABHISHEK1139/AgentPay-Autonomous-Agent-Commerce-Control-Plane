@@ -12,6 +12,7 @@ Verifies:
 
 from __future__ import annotations
 
+from dataclasses import replace
 from datetime import UTC, datetime, timedelta
 
 import pytest
@@ -35,6 +36,7 @@ from agentpay.domain.commerce import Product, ProductVariant
 from agentpay.domain.errors import (
     AgentRevokedError,
     ApprovalBindingMismatchError,
+    ApprovalExpiredError,
     CrossTenantAccessError,
     InvalidCommerceError,
 )
@@ -580,6 +582,7 @@ def test_approval_repository_roundtrip_and_atomic_consume(
         binding=binding,
         status=ApprovalStatus.PENDING,
         requested_at=now,
+        intent_purpose="Workstation purchase for the design team",
     )
 
     # 1. Save and retrieve
@@ -594,6 +597,7 @@ def test_approval_repository_roundtrip_and_atomic_consume(
     assert retrieved.binding.amount.minor_units == 75000
     assert retrieved.binding.amount.currency == "USD"
     assert retrieved.binding.merchant_id == "merch_dell"
+    assert retrieved.intent_purpose == "Workstation purchase for the design team"
 
     # 2. list_pending
     pending_list = approval_repo.list_pending("tenant_appr")
@@ -618,12 +622,16 @@ def test_approval_repository_roundtrip_and_atomic_consume(
         approval_repo.atomic_consume("tenant_appr", "appr_server_01")
 
     # 5. Approve and save
-    approved = approval.approve(approver_id="admin_user_99")
+    approved = replace(
+        approval.approve(approver_id="admin_user_99"),
+        execution_expires_at=now + timedelta(minutes=5),
+    )
     approval_repo.save("tenant_appr", approved)
     retrieved_approved = approval_repo.get("tenant_appr", "appr_server_01")
     assert retrieved_approved is not None
     assert retrieved_approved.status == ApprovalStatus.APPROVED
     assert retrieved_approved.approver_id == "admin_user_99"
+    assert retrieved_approved.intent_purpose == "Workstation purchase for the design team"
 
     # 6. Atomic single-use consume (§20, §177 Vector 10)
     consumed = approval_repo.atomic_consume("tenant_appr", "appr_server_01")
@@ -631,6 +639,7 @@ def test_approval_repository_roundtrip_and_atomic_consume(
     persisted_consumed = approval_repo.get("tenant_appr", "appr_server_01")
     assert persisted_consumed is not None
     assert persisted_consumed.status == ApprovalStatus.CONSUMED
+    assert persisted_consumed.intent_purpose == "Workstation purchase for the design team"
 
     # 7. Replay consumption must raise ApprovalAlreadyConsumedError
     with pytest.raises(ApprovalAlreadyConsumedError):
@@ -639,6 +648,60 @@ def test_approval_repository_roundtrip_and_atomic_consume(
     # 8. Consuming nonexistent approval raises InvalidCommerceError
     with pytest.raises(InvalidCommerceError):
         approval_repo.atomic_consume("tenant_appr", "nonexistent_appr")
+
+
+@pytest.mark.parametrize("deadline_seconds", [None, -60])
+def test_approval_without_valid_execution_deadline_cannot_be_atomically_consumed(
+    session_factory: sessionmaker[Session],
+    deadline_seconds: int | None,
+) -> None:
+    tenant_repo = SqlAlchemyTenantRepository(session_factory)
+    tenant_repo.save(Tenant(tenant_id="tenant_appr_expiry", name="Expiry Tenant"))
+    approval_repo = SqlAlchemyApprovalRepository(session_factory)
+    now = datetime.now(UTC)
+    approval = Approval(
+        approval_id="appr_expired",
+        tenant_id="tenant_appr_expiry",
+        binding=ApprovalBinding(
+            action_id="act_expired",
+            amount=Money(1000, "USD"),
+            merchant_id="merchant_1",
+            resource_id="resource_1",
+            currency="USD",
+            action_version=1,
+            tenant_id="tenant_appr_expiry",
+            agent_id="agent_1",
+            principal_id="user_1",
+        ),
+        status=ApprovalStatus.PENDING,
+        requested_at=now - timedelta(minutes=30),
+        expires_at=now - timedelta(minutes=20),
+    )
+    approved = approval.approve("finance_1", now - timedelta(minutes=25))
+    expired_approval = Approval(
+        approval_id=approved.approval_id,
+        tenant_id=approved.tenant_id,
+        binding=approved.binding,
+        status=approved.status,
+        requested_at=approved.requested_at,
+        approver_id=approved.approver_id,
+        decided_at=approved.decided_at,
+        execution_expires_at=(
+            now + timedelta(seconds=deadline_seconds) if deadline_seconds is not None else None
+        ),
+    )
+    approval_repo.save(expired_approval.tenant_id, expired_approval)
+
+    with pytest.raises(ApprovalExpiredError) as raised:
+        approval_repo.atomic_consume("tenant_appr_expiry", "appr_expired")
+
+    assert raised.value.code == "APPROVAL_EXPIRED"
+    persisted = approval_repo.get("tenant_appr_expiry", "appr_expired")
+    assert persisted is not None
+    assert persisted.status is ApprovalStatus.EXPIRED
+    if deadline_seconds is not None:
+        assert persisted.execution_expires_at is not None
+        assert persisted.execution_expires_at.tzinfo == UTC
 
 
 # ============================================================================

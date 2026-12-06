@@ -25,7 +25,7 @@ sys.path.insert(0, str(Path("apps/api/tests/unit").resolve()))
 from sqlalchemy import create_engine
 from sqlalchemy.orm import sessionmaker
 from sqlalchemy.pool import StaticPool
-from test_purchase_flow import setup_orchestrator  # type: ignore[import-not-found]
+from test_purchase_flow import setup_orchestrator
 
 from agentpay.adapters.in_memory.approval_repository import InMemoryApprovalRepository
 from agentpay.api.app import AgentPayApiApp, ApiTestClient
@@ -222,11 +222,17 @@ def probe_cross_principal_replay_rejection() -> dict[str, Any]:
         violations.append(f"Unexpected exception type: {type(exc).__name__}: {exc}")
 
     # 3. Verify Alice's approval was NOT consumed by Bob's rogue attempt
+    assert orch._approval_repo is not None
     appr_after = orch._approval_repo.get("tenant_01", approval.approval_id)
     if appr_after is None or appr_after.status != ApprovalStatus.APPROVED:
         violations.append(
             f"Approval was corrupted/burned by rejected Bob probe; status={getattr(appr_after, 'status', None)}"
         )
+    if (
+        orch._idempotency_store is None
+        or orch._idempotency_store.get_execution("tenant_01", "idem_act_alice_p1") is not None
+    ):
+        violations.append("Rejected Bob probe reserved Alice's execution key")
 
     # 4. Bob attempts to execute Alice's approval via HTTP API
     status, body = client.post(
@@ -536,11 +542,12 @@ def probe_concurrent_atomic_single_use_consumption() -> dict[str, Any]:
 
 
 def probe_lifecycle_state_guards() -> dict[str, Any]:
-    """Probe 5: Approvals in PENDING, REJECTED, EXPIRED, CANCELLED, or CONSUMED cannot execute (§20)."""
+    """Probe 5: Invalid approvals cannot execute; consumed approval only replays its exact result."""
     violations: list[str] = []
     orch, _, _, _, _, _, _, _, _, _, _ = setup_orchestrator(tenant_id="tenant_01")
     service = orch._approval_service
     repo = orch._approval_repo
+    assert repo is not None
     action = _make_action(action_id="act_lifecycle")
 
     # 1. PENDING cannot execute
@@ -619,7 +626,7 @@ def probe_lifecycle_state_guards() -> dict[str, Any]:
     except ApprovalBindingMismatchError:
         pass  # Expected
 
-    # 5. CONSUMED cannot execute twice
+    # 5. ADR-0033: CONSUMED cannot submit twice; identical cached replay is read-only.
     appr_valid = service.create_approval(
         _make_action(action_id="act_ok"), tenant_id="tenant_01", merchant_id="merch_01"
     )
@@ -630,20 +637,59 @@ def probe_lifecycle_state_guards() -> dict[str, Any]:
         approver_role=UserRole.ADMIN,
         caller_principal_id="mgr",
     )
+    provider = orch._payment_provider
+    assert provider is not None
+    original_create = provider.create_payment
+    provider_calls = 0
+
+    def counted_create(*args: Any, **kwargs: Any) -> Any:
+        nonlocal provider_calls
+        provider_calls += 1
+        return original_create(*args, **kwargs)
+
+    provider.create_payment = counted_create  # type: ignore[method-assign]
     # First execution succeeds
     res1 = orch.execute_approved_purchase(
         appr_valid.approval_id, _make_action(action_id="act_ok"), "tenant_01", "var_01", 1
     )
     if res1.status != ActionStatus.COMPLETED:
         violations.append(f"Initial execution failed: {res1.status} ({res1.rejection_reason})")
-    # Second execution raises ApprovalAlreadyConsumedError
+    # Exact replay returns the original identity and cannot move money again.
     try:
-        orch.execute_approved_purchase(
+        replay = orch.execute_approved_purchase(
             appr_valid.approval_id, _make_action(action_id="act_ok"), "tenant_01", "var_01", 1
         )
-        violations.append("CONSUMED approval executed twice without conflict error")
+        if (
+            replay.status is not ActionStatus.COMPLETED
+            or replay.payment is None
+            or res1.payment is None
+            or replay.payment.attempt_id != res1.payment.attempt_id
+            or replay.order is None
+            or res1.order is None
+            or replay.order.order_id != res1.order.order_id
+            or provider_calls != 1
+        ):
+            violations.append("Consumed approval replay changed identities or resubmitted payment")
+    except Exception as exc:
+        violations.append(f"Exact cached approval replay failed: {exc}")
+    consumed = repo.get("tenant_01", appr_valid.approval_id)
+    if consumed is None or consumed.status is not ApprovalStatus.CONSUMED:
+        violations.append("Cached replay changed consumed approval state")
+    # A new key cannot use the consumed approval to execute again.
+    try:
+        orch.execute_approved_purchase(
+            appr_valid.approval_id,
+            _make_action(action_id="act_ok"),
+            "tenant_01",
+            "var_01",
+            1,
+            idempotency_key="different-key-for-consumed-approval",
+        )
+        violations.append("Consumed approval authorized execution through a new key")
     except ApprovalAlreadyConsumedError:
-        pass  # Expected
+        pass
+    if provider_calls != 1:
+        violations.append("Consumed approval performed additional provider I/O")
 
     return {
         "probe": "probe_lifecycle_state_guards",

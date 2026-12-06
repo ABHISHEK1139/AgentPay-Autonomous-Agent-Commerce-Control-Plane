@@ -106,6 +106,7 @@ def test_property_33_out_of_order_confluence(tenant_id: str, amount: int) -> Non
             order_repo=order_repo,
             payment_provider=MockPaymentProvider(),
             provider_mapping_repo=mapping_repo,
+            webhook_event_repo=event_repo,
         )
         ingestion = WebhookIngestionService(
             dedup_cache=cache,

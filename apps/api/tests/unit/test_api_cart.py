@@ -9,6 +9,11 @@ Validates:
 
 from __future__ import annotations
 
+from dataclasses import replace
+from datetime import UTC, datetime, timedelta
+from typing import Any
+
+import pytest
 from test_cart_flow import setup_cart_orchestrator
 
 from agentpay.api.app import AgentPayApiApp, ApiTestClient
@@ -60,7 +65,7 @@ def test_cart_http_lifecycle_allow_checkout() -> None:
 
     status, body = agent.post(
         "/agent/checkout",
-        json_body={"cart_id": cart_id, "amount_minor": 179900},
+        json_body={"cart_id": cart_id, "amount_minor": 179900, "currency": "INR"},
         headers=HEADERS,
     )
     assert status == 200
@@ -105,7 +110,7 @@ def test_cart_http_remove_item() -> None:
 
 
 def test_cart_http_review_then_admin_approval_executes() -> None:
-    client, _ = make_client()
+    client, app = make_client()
     agent = client.as_agent("agent_01")
     admin = client.as_admin()
 
@@ -118,7 +123,7 @@ def test_cart_http_review_then_admin_approval_executes() -> None:
 
     status, body = agent.post(
         "/agent/checkout",
-        json_body={"cart_id": cart_id, "amount_minor": 259800},
+        json_body={"cart_id": cart_id, "amount_minor": 259800, "currency": "INR"},
         headers=HEADERS,
     )
     assert status == 200
@@ -145,14 +150,229 @@ def test_cart_http_review_then_admin_approval_executes() -> None:
     assert len(body["order_ids"]) == 1
     assert body["approval_id"] == approval_id
 
-    # The approval is single-use; a second execute is rejected
+    # An identical retry returns the same financial result and creates no new payment.
     status, body = admin.post(
         f"/api/v1/approvals/{approval_id}/execute",
         json_body={"agent_id": "agent_01"},
         headers=HEADERS,
     )
+    assert status == 200
+    assert body["status"] == "COMPLETED"
+    assert body["order_ids"] == [body["order_id"]]
+    assert body["payment_id"] is not None
+    from agentpay.adapters.mock.mock_payment_provider import MockPaymentProvider
+
+    assert isinstance(app.orchestrator._payment_provider, MockPaymentProvider)
+    assert len(app.orchestrator._payment_provider._attempts) == 1
+
+
+@pytest.mark.parametrize("execution_route", ["checkout", "approval_execute"])
+def test_expired_approved_cart_returns_409_without_execution(execution_route: str) -> None:
+    """Cart approval expiry has the same 409 contract on both execution routes."""
+    client, app = make_client()
+    agent = client.as_agent("agent_01")
+    admin = client.as_admin()
+    cart_id = create_agent_cart(client)
+    agent.post(
+        f"/agent/carts/{cart_id}/items",
+        json_body={"variant_id": "var_01", "quantity": 2},
+        headers=HEADERS,
+    )
+
+    status, body = agent.post(
+        "/agent/checkout",
+        json_body={"cart_id": cart_id, "amount_minor": 259800, "currency": "INR"},
+        headers=HEADERS,
+    )
+    assert status == 200 and body["status"] == "AWAITING_APPROVAL"
+    approval_id = body["approval_id"]
+    status, _ = admin.post(
+        f"/api/v1/approvals/{approval_id}/grant",
+        json_body={"approver_id": "usr_test_admin"},
+        headers=HEADERS,
+    )
+    assert status == 200
+
+    approval_repo = app.orchestrator._approval_repo
+    assert approval_repo is not None
+    approval = approval_repo.get(TENANT, approval_id)
+    assert approval is not None
+    approval_repo.save(
+        TENANT,
+        replace(approval, execution_expires_at=datetime.now(UTC) - timedelta(seconds=1)),
+    )
+
+    if execution_route == "checkout":
+        status, body = agent.post(
+            "/agent/checkout",
+            json_body={
+                "action_id": approval.binding.action_id,
+                "cart_id": cart_id,
+                "amount_minor": 259800,
+                "currency": "INR",
+                "approval_id": approval_id,
+            },
+            headers=HEADERS,
+        )
+    else:
+        status, body = admin.post(
+            f"/api/v1/approvals/{approval_id}/execute",
+            json_body={"agent_id": "agent_01"},
+            headers=HEADERS,
+        )
+
     assert status == 409
-    assert body["error"]["code"] == "APPROVAL_ALREADY_CONSUMED"
+    assert body["error"]["code"] == "APPROVAL_EXPIRED"
+    cart_repo = app.orchestrator._cart_repo
+    assert cart_repo is not None
+    stored_cart = cart_repo.get(TENANT, cart_id)
+    assert stored_cart is not None and stored_cart.status.value == "ACTIVE"
+    inventory_repo = app.orchestrator._inventory_repo
+    assert inventory_repo is not None
+    inventory = inventory_repo.get(TENANT, "var_01")
+    assert inventory is not None and inventory.reserved == 0
+    from agentpay.adapters.mock.mock_payment_provider import MockPaymentProvider
+
+    assert isinstance(app.orchestrator._payment_provider, MockPaymentProvider)
+    assert app.orchestrator._payment_provider._attempts == {}
+
+
+def test_approved_cart_checkout_restores_and_checks_intent_purpose() -> None:
+    client, app = make_client()
+    agent = client.as_agent("agent_01")
+    admin = client.as_admin()
+    cart_id = create_agent_cart(client)
+    agent.post(
+        f"/agent/carts/{cart_id}/items",
+        json_body={"variant_id": "var_01", "quantity": 2},
+        headers=HEADERS,
+    )
+
+    status, body = agent.post(
+        "/agent/checkout",
+        json_body={
+            "action_id": "act_cart_intent_context",
+            "cart_id": cart_id,
+            "amount_minor": 259800,
+            "currency": "INR",
+            "intent_purpose": "Team workstation supplies",
+        },
+        headers=HEADERS,
+    )
+    assert status == 200
+    assert body["status"] == "AWAITING_APPROVAL"
+    approval_id = body["approval_id"]
+    assert isinstance(approval_id, str)
+
+    status, _ = admin.post(
+        f"/api/v1/approvals/{approval_id}/grant",
+        json_body={"approver_id": "usr_test_admin"},
+        headers=HEADERS,
+    )
+    assert status == 200
+
+    execution = {
+        "action_id": "act_cart_intent_context",
+        "cart_id": cart_id,
+        "amount_minor": 259800,
+        "currency": "INR",
+        "approval_id": approval_id,
+    }
+    status, body = agent.post("/agent/checkout", json_body=execution, headers=HEADERS)
+    assert status == 200
+    assert body["status"] == "COMPLETED"
+    assert body["payment_id"] is not None
+
+    conflicting = {**execution, "intent_purpose": "Unapproved intent"}
+    status, body = agent.post("/agent/checkout", json_body=conflicting, headers=HEADERS)
+    assert status == 422
+    assert body["error"]["code"] == "APPROVAL_BINDING_MISMATCH"
+    from agentpay.adapters.mock.mock_payment_provider import MockPaymentProvider
+
+    assert isinstance(app.orchestrator._payment_provider, MockPaymentProvider)
+    assert len(app.orchestrator._payment_provider._attempts) == 1
+
+
+@pytest.mark.parametrize("intent_purpose", ["", "  ", 7, True, [], {}])
+def test_cart_checkout_rejects_invalid_intent_purpose_without_side_effects(
+    intent_purpose: Any,
+) -> None:
+    client, app = make_client()
+    agent = client.as_agent("agent_01")
+    cart_id = create_agent_cart(client)
+    agent.post(
+        f"/agent/carts/{cart_id}/items",
+        json_body={"variant_id": "var_01", "quantity": 1},
+        headers=HEADERS,
+    )
+
+    status, body = agent.post(
+        "/agent/checkout",
+        json_body={
+            "action_id": "act_cart_invalid_intent_purpose",
+            "cart_id": cart_id,
+            "amount_minor": 129900,
+            "currency": "INR",
+            "intent_purpose": intent_purpose,
+        },
+        headers=HEADERS,
+    )
+
+    assert status == 422
+    assert body["error"]["code"] == "INVALID_INTENT_PURPOSE"
+    cart_repo = app.orchestrator._cart_repo
+    assert cart_repo is not None
+    stored_cart = cart_repo.get(TENANT, cart_id)
+    assert stored_cart is not None and stored_cart.status.value == "ACTIVE"
+    inventory_repo = app.orchestrator._inventory_repo
+    assert inventory_repo is not None
+    inventory = inventory_repo.get(TENANT, "var_01")
+    assert inventory is not None and inventory.reserved == 0
+    from agentpay.adapters.mock.mock_payment_provider import MockPaymentProvider
+
+    assert isinstance(app.orchestrator._payment_provider, MockPaymentProvider)
+    assert app.orchestrator._payment_provider._attempts == {}
+
+
+@pytest.mark.parametrize("approval_id", ["", "  ", 7, True, [], {}])
+def test_cart_checkout_rejects_invalid_approval_id_without_side_effects(
+    approval_id: Any,
+) -> None:
+    client, app = make_client()
+    agent = client.as_agent("agent_01")
+    cart_id = create_agent_cart(client)
+    agent.post(
+        f"/agent/carts/{cart_id}/items",
+        json_body={"variant_id": "var_01", "quantity": 1},
+        headers=HEADERS,
+    )
+
+    status, body = agent.post(
+        "/agent/checkout",
+        json_body={
+            "action_id": "act_cart_invalid_approval_id",
+            "cart_id": cart_id,
+            "amount_minor": 129900,
+            "currency": "INR",
+            "approval_id": approval_id,
+        },
+        headers=HEADERS,
+    )
+
+    assert status == 422
+    assert body["error"]["code"] == "INVALID_APPROVAL_ID"
+    cart_repo = app.orchestrator._cart_repo
+    assert cart_repo is not None
+    stored_cart = cart_repo.get(TENANT, cart_id)
+    assert stored_cart is not None and stored_cart.status.value == "ACTIVE"
+    inventory_repo = app.orchestrator._inventory_repo
+    assert inventory_repo is not None
+    inventory = inventory_repo.get(TENANT, "var_01")
+    assert inventory is not None and inventory.reserved == 0
+    from agentpay.adapters.mock.mock_payment_provider import MockPaymentProvider
+
+    assert isinstance(app.orchestrator._payment_provider, MockPaymentProvider)
+    assert app.orchestrator._payment_provider._attempts == {}
 
 
 def test_cart_http_price_mismatch_returns_semantic_failure() -> None:
@@ -167,7 +387,7 @@ def test_cart_http_price_mismatch_returns_semantic_failure() -> None:
 
     status, body = agent.post(
         "/agent/checkout",
-        json_body={"cart_id": cart_id, "amount_minor": 999900},
+        json_body={"cart_id": cart_id, "amount_minor": 999900, "currency": "INR"},
         headers=HEADERS,
     )
     assert status == 200
@@ -260,6 +480,7 @@ def test_cart_http_checkout_accepts_matching_bound_identity() -> None:
         json_body={
             "cart_id": cart_id,
             "amount_minor": 129900,
+            "currency": "INR",
             "agent_id": "agent_01",
             "principal_id": "user_01",
         },

@@ -16,7 +16,7 @@ sys.path.insert(0, str(Path("apps/worker/src").resolve()))
 from sqlalchemy import create_engine
 from sqlalchemy.orm import sessionmaker
 from sqlalchemy.pool import StaticPool
-from test_purchase_flow import setup_orchestrator  # type: ignore[import-not-found]
+from test_purchase_flow import setup_orchestrator
 
 from agentpay.application.services.approval_service import ApprovalService
 from agentpay.application.services.reconciliation_service import PaymentReconciler
@@ -38,6 +38,7 @@ from agentpay.domain.commerce import (
     Inventory,
     ProductVariant,
 )
+from agentpay.domain.errors import IdempotencyInProgressError
 from agentpay.domain.identity import Tenant, UserRole
 from agentpay.domain.money import Money
 from agentpay.domain.payments import (
@@ -60,7 +61,7 @@ def log(msg: str) -> None:
 
 
 # ===========================================================================
-# Probe 1: SAGA Rollback on Payment Creation Failure (Autonomous Flow)
+# Probe 1: Lost provider response retains ownership and prevents resubmission
 # ===========================================================================
 def probe_saga_payment_creation_failure_autonomous() -> dict[str, Any]:
     log("[->] Executing Probe 1 (Autonomous SAGA payment failure)...")
@@ -73,7 +74,13 @@ def probe_saga_payment_creation_failure_autonomous() -> dict[str, Any]:
     assert inv_before.available == 10
     assert inv_before.reserved == 0
 
+    original_create = payment_provider.create_payment
+    create_calls = 0
+
     def broken_create_payment(*args: Any, **kwargs: Any) -> PaymentAttempt:
+        nonlocal create_calls
+        create_calls += 1
+        original_create(*args, **kwargs)
         raise ConnectionResetError("PSP socket reset during payment intent creation")
 
     payment_provider.create_payment = broken_create_payment  # type: ignore[method-assign]
@@ -103,6 +110,12 @@ def probe_saga_payment_creation_failure_autonomous() -> dict[str, Any]:
     except ConnectionResetError:
         caught_exception = True
 
+    retry_blocked = False
+    try:
+        orch.execute_purchase(action, "tenant_01", "var_01", quantity=1)
+    except IdempotencyInProgressError:
+        retry_blocked = True
+
     inv_after = inv_repo.get("tenant_01", "var_01")
     events = audit_ledger.get_events("tenant_01")
     cancel_events = [e for e in events if e.event_type == AuditEventType.ORDER_CANCELLED]
@@ -111,9 +124,12 @@ def probe_saga_payment_creation_failure_autonomous() -> dict[str, Any]:
         caught_exception
         and inv_after is not None
         and inv_after.available == 10
-        and inv_after.reserved == 0
-        and len(cancel_events) == 1
-        and "PSP socket reset" in str(cancel_events[0].data.get("reason", ""))
+        and inv_after.reserved == 1
+        and len(cancel_events) == 0
+        and retry_blocked
+        and create_calls == 1
+        and len(payment_provider._attempts) == 1
+        and orch._get_spent_today_minor("tenant_01", "agent_01") == 129900
     )
 
     return {
@@ -123,6 +139,8 @@ def probe_saga_payment_creation_failure_autonomous() -> dict[str, Any]:
         "available": inv_after.available if inv_after else -1,
         "reserved": inv_after.reserved if inv_after else -1,
         "cancel_events": len(cancel_events),
+        "retry_blocked": retry_blocked,
+        "provider_calls": create_calls,
     }
 
 
@@ -177,7 +195,13 @@ def probe_saga_payment_creation_failure_approved() -> dict[str, Any]:
         caller_principal_id="approver_s2",
     )
 
+    original_create = payment_provider.create_payment
+    create_calls = 0
+
     def broken_create_payment(*args: Any, **kwargs: Any) -> PaymentAttempt:
+        nonlocal create_calls
+        create_calls += 1
+        original_create(*args, **kwargs)
         raise TimeoutError("PSP timeout during approved payment creation")
 
     payment_provider.create_payment = broken_create_payment  # type: ignore[method-assign]
@@ -194,6 +218,13 @@ def probe_saga_payment_creation_failure_approved() -> dict[str, Any]:
     except TimeoutError:
         caught_exception = True
 
+    retry_blocked = False
+    try:
+        orch.execute_approved_purchase(appr_id, action, "tenant_01", "var_high_s2", quantity=1)
+    except IdempotencyInProgressError:
+        retry_blocked = True
+    consumed = approval_repo.get("tenant_01", appr_id)
+
     inv_after = inv_repo.get("tenant_01", "var_high_s2")
     events = audit_ledger.get_events("tenant_01")
     cancel_events = [e for e in events if e.event_type == AuditEventType.ORDER_CANCELLED]
@@ -202,9 +233,14 @@ def probe_saga_payment_creation_failure_approved() -> dict[str, Any]:
         caught_exception
         and inv_after is not None
         and inv_after.available == 5
-        and inv_after.reserved == 0
-        and len(cancel_events) == 1
-        and "PSP timeout" in str(cancel_events[0].data.get("reason", ""))
+        and inv_after.reserved == 1
+        and len(cancel_events) == 0
+        and retry_blocked
+        and create_calls == 1
+        and len(payment_provider._attempts) == 1
+        and consumed is not None
+        and consumed.status is ApprovalStatus.CONSUMED
+        and orch._get_spent_today_minor("tenant_01", "agent_01") == 800000
     )
 
     return {
@@ -214,6 +250,8 @@ def probe_saga_payment_creation_failure_approved() -> dict[str, Any]:
         "available": inv_after.available if inv_after else -1,
         "reserved": inv_after.reserved if inv_after else -1,
         "cancel_events": len(cancel_events),
+        "retry_blocked": retry_blocked,
+        "provider_calls": create_calls,
     }
 
 
@@ -239,13 +277,19 @@ def probe_concurrent_partial_payment_failures() -> dict[str, Any]:
     inv_repo.save("tenant_01", Inventory("var_s3", "tenant_01", available=10, reserved=0))
 
     original_create = payment_provider.create_payment
+    calls: list[str] = []
+    actions: dict[int, ActionRequest] = {}
+    provider_lock = threading.Lock()
 
     def conditional_create_payment(
-        tenant_id: str, intent_id: str, amount: Money, idempotency_key: str | None = None
+        tenant_id: str, intent_id: str, amount: Money, idempotency_key: str
     ) -> PaymentAttempt:
+        with provider_lock:
+            calls.append(idempotency_key or "")
+        attempt = original_create(tenant_id, intent_id, amount, idempotency_key)
         if "odd" in (idempotency_key or ""):
             raise RuntimeError("Simulated transient PSP network failure")
-        return original_create(tenant_id, intent_id, amount, idempotency_key)
+        return attempt
 
     payment_provider.create_payment = conditional_create_payment  # type: ignore[method-assign]
 
@@ -269,6 +313,8 @@ def probe_concurrent_partial_payment_failures() -> dict[str, Any]:
             amount=Money(10000, "INR"),
             authorization_mode=AuthorizationMode.AUTONOMOUS,
         )
+        with lock:
+            actions[idx] = action
         barrier.wait()
         try:
             res = orch.execute_purchase(
@@ -296,11 +342,33 @@ def probe_concurrent_partial_payment_failures() -> dict[str, Any]:
     completed_count = sum(1 for _, st in results if st == "COMPLETED")
     exception_count = sum(1 for _, st in results if "EXCEPTION" in st)
     failed_count = sum(1 for _, st in results if st == "FAILED")
-
-    reserved_matches_completed = inv_final.reserved == completed_count
-    effective_available_correct = inv_final.effective_available == (10 - completed_count)
-
-    passed = reserved_matches_completed and effective_available_correct and completed_count > 0
+    calls_before_retry = len(calls)
+    blocked_retries = 0
+    for idx, status in results:
+        if status.startswith("EXCEPTION:"):
+            try:
+                orch.execute_purchase(
+                    actions[idx],
+                    "tenant_01",
+                    "var_s3",
+                    quantity=1,
+                    idempotency_key=f"idem_s3_{idx}_odd",
+                )
+            except IdempotencyInProgressError:
+                blocked_retries += 1
+    # ADR-0033: lost responses can be captured remotely; retain their holds too.
+    held = completed_count + exception_count
+    effective_available_correct = inv_final.effective_available == (10 - held)
+    passed = (
+        inv_final.reserved == held == 10
+        and effective_available_correct
+        and len(results) == 20
+        and blocked_retries == exception_count
+        and len(calls) == calls_before_retry == held
+        and len(set(calls)) == held
+        and len(payment_provider._attempts) == held
+        and inv_repo.get("tenant_01", "var_s3") == inv_final
+    )
 
     return {
         "probe": "Probe 3: Concurrent Partial Payment Failures & Inventory Invariant",
@@ -311,6 +379,8 @@ def probe_concurrent_partial_payment_failures() -> dict[str, Any]:
         "final_available": inv_final.available,
         "final_reserved": inv_final.reserved,
         "effective_available_correct": effective_available_correct,
+        "blocked_retries": blocked_retries,
+        "provider_calls": len(calls),
     }
 
 
@@ -519,6 +589,10 @@ def probe_sqlalchemy_approval_concurrent_atomic_consume() -> dict[str, Any]:
         binding=binding,
         status=ApprovalStatus.PENDING,
         requested_at=now,
+        # ADR-0022 / F-50: approvals carry decision and execution deadlines; a null
+        # execution deadline fails closed at atomic consume, so fixtures set both.
+        expires_at=now + timedelta(minutes=15),
+        execution_expires_at=now + timedelta(minutes=5),
     )
     approval_repo.save("tenant_sqla_appr", approval)
 
@@ -623,6 +697,11 @@ def probe_orchestrator_approved_purchase_concurrency_with_sqla() -> dict[str, An
         status=ApprovalStatus.APPROVED,
         requested_at=now,
         approver_id="cfo",
+        decided_at=now,
+        # ADR-0022 / F-50: approvals carry decision and execution deadlines; a null
+        # execution deadline fails closed at atomic consume, so fixtures set both.
+        expires_at=now + timedelta(minutes=15),
+        execution_expires_at=now + timedelta(minutes=5),
     )
     approval_repo_sqla.save("tenant_01", approval)
     act = ActionRequest(
@@ -694,8 +773,8 @@ def probe_payment_reconciler_timeout_resolution() -> dict[str, Any]:
     reconciler = PaymentReconciler(
         payment_repo=orch._payment_repo,  # type: ignore[arg-type]
         payment_provider=payment_provider,
-        order_repo=orch._order_repo,  # type: ignore[arg-type]
-        audit_ledger=orch._audit_ledger,  # type: ignore[arg-type]
+        order_repo=orch._order_repo,
+        audit_ledger=orch._audit_ledger,
     )
 
     now = datetime.now(UTC)
@@ -748,10 +827,10 @@ def probe_background_worker_stale_approval_expiration() -> dict[str, Any]:
 
     approval_repo = InMemoryApprovalRepository()
     worker = StandaloneWorker(
-        outbox_repo=None,  # type: ignore[arg-type]
-        event_bus=None,  # type: ignore[arg-type]
+        outbox_repo=None,
+        event_bus=None,
         approval_repo=approval_repo,
-        payment_reconciler=None,  # type: ignore[arg-type]
+        payment_reconciler=None,
         approval_ttl_seconds=3600,
     )
 

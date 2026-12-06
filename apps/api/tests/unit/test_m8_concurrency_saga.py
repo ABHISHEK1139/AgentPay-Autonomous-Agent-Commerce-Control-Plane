@@ -147,6 +147,54 @@ def test_sqlalchemy_cart_mark_processing_atomic_transition(
     assert repo.mark_processing("tenant_2", cart.cart_id) is False
 
 
+def test_sqlalchemy_cart_claim_metadata_clears_on_release_and_completion(
+    session_factory: sessionmaker[Session],
+) -> None:
+    repo = SqlAlchemyCartRepository(session_factory)
+    cart = Cart("cart_claim_lifecycle", "tenant_1", "principal_1", "agent_1")
+    repo.save("tenant_1", cart)
+
+    assert repo.claim_for_checkout("tenant_1", cart.cart_id, "claim_stale") is True
+    claimed = repo.get("tenant_1", cart.cart_id)
+    assert claimed is not None
+    assert claimed.checkout_claim_id == "claim_stale"
+    assert claimed.checkout_claimed_at is not None
+
+    assert repo.mark_active("tenant_1", cart.cart_id) is True
+    released = repo.get("tenant_1", cart.cart_id)
+    assert released is not None
+    assert released.checkout_claim_id is None
+    assert released.checkout_claimed_at is None
+
+    assert repo.claim_for_checkout("tenant_1", cart.cart_id, "claim_complete") is True
+    claimed_again = repo.get("tenant_1", cart.cart_id)
+    assert claimed_again is not None
+    repo.save("tenant_1", claimed_again.mark_checked_out())
+    completed = repo.get("tenant_1", cart.cart_id)
+    assert completed is not None
+    assert completed.status is CartStatus.CHECKED_OUT
+    assert completed.checkout_claim_id is None
+    assert completed.checkout_claimed_at is None
+
+
+def test_sqlalchemy_cart_old_claim_cannot_release_newer_checkout(
+    session_factory: sessionmaker[Session],
+) -> None:
+    repo = SqlAlchemyCartRepository(session_factory)
+    cart = Cart("cart_claim_fence", "tenant_1", "principal_1", "agent_1")
+    repo.save("tenant_1", cart)
+
+    assert repo.claim_for_checkout("tenant_1", cart.cart_id, "claim_old") is True
+    assert repo.mark_active("tenant_1", cart.cart_id, expected_claim_id="claim_old") is True
+    assert repo.claim_for_checkout("tenant_1", cart.cart_id, "claim_new") is True
+
+    assert repo.mark_active("tenant_1", cart.cart_id, expected_claim_id="claim_old") is False
+    current = repo.get("tenant_1", cart.cart_id)
+    assert current is not None
+    assert current.status is CartStatus.PROCESSING
+    assert current.checkout_claim_id == "claim_new"
+
+
 def test_cart_checkout_concurrency_race_single_winner() -> None:
     """Concurrent checkout requests on the same active cart allow exactly 1 winner."""
     orchestrator, _cart_repo, _inventory_repo = setup_cart_orchestrator()
@@ -458,9 +506,7 @@ def test_daily_spend_released_on_insufficient_inventory_error() -> None:
     assert "Concurrent inventory taken" in (res.rejection_reason or "")
 
     # Pre-allocated daily spend must be rolled back
-    day = datetime.now(UTC).date().isoformat()
-    key = (tenant_id, "agent_01", day)
-    assert orch._daily_spend.get(key, 0) == 0
+    assert orch._get_spent_today_minor(tenant_id, "agent_01") == 0
 
     # Restore reserve method: subsequent purchase must succeed within daily budget
     inv_repo.reserve = orig_reserve  # type: ignore[method-assign]
@@ -481,7 +527,7 @@ def test_daily_spend_released_on_insufficient_inventory_error() -> None:
         action=action2, tenant_id=tenant_id, variant_id="var_inv_rb", quantity=1
     )
     assert res2.status is ActionStatus.COMPLETED
-    assert orch._daily_spend.get(key, 0) == 80000
+    assert orch._get_spent_today_minor(tenant_id, "agent_01") == 80000
 
 
 # ============================================================================

@@ -133,6 +133,8 @@ def test_razorpay_verifier_refund_processed_extracts_refund_id() -> None:
     )
     assert verified.canonical_event_type == "payment.refunded"
     assert verified.provider_payment_id == "pay_01"
+    assert verified.amount_minor == 500
+    assert verified.currency == "INR"
     assert verified.delivery_id == "deliv_123"
     assert verified.replay_identity.key == f"refund.processed:rfnd_01:{now}"
 

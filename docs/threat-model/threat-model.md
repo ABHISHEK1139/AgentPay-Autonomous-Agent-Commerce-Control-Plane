@@ -3,7 +3,7 @@
 > **Document Status**: Production Security Standard (Updated for Milestone G4)  
 > **Governing Specifications**: `AGENTS.md` (§52–§65 Threat Model & Security Controls), `.kiro/specs/production-readiness-gap-closure/requirements.md` (Requirement 11.4, 11.6)  
 > **Methodology**: STRIDE (Spoofing, Tampering, Repudiation, Information Disclosure, Denial of Service, Elevation of Privilege) + Agentic AI Threat Modeling  
-> **Last Updated**: 2026-11-25 (Milestone G4)
+> **Last Updated**: 2026-12-06 (approval-context disclosure regression)
 
 ---
 
@@ -72,7 +72,7 @@ AgentPay is the control plane between autonomous AI agents and financial executi
 
 ### TM-05 — Approval Replay, Widening & Intra-Tenant Substitution (AP-006)
 - **Threat (STRIDE: S/E)**: An agent reuses an approved token for a different purchase, self-approves, or consumes an approval granted to another principal.
-- **Mitigation (AP-006, ADR-0004, ADR-0007)**: Cryptographic **9-field binding** (`action_id`, `amount`, `currency`, `merchant_id`, `resource_id`, `action_version`, `principal_id`, `tenant_id`, `agent_id`), anti-self-approval checks, and single-use atomic consumption (`atomic_consume` with optimistic concurrency / DB locking).
+- **Mitigation (AP-006, ADR-0004, ADR-0007)**: Exact server-side **9-field binding** (`action_id`, `amount`, `currency`, `merchant_id`, `resource_id`, `action_version`, `principal_id`, `tenant_id`, `agent_id`), anti-self-approval checks, and single-use atomic consumption (`atomic_consume` with optimistic concurrency / DB locking). These comparisons do not constitute a cryptographically signed approval credential.
 - **Verification Evidence (`tested against`)**: `apps/api/tests/unit/test_approval.py::test_approval_binding_exact_9_field_matching`, `apps/api/tests/unit/test_approval.py::test_approval_self_approval_denied`, `apps/api/tests/unit/test_concurrency_stress_challenger.py::test_vector_10_concurrent_multithreaded_approval_consumption_single_winner`.
 
 ### TM-06 — Prompt Injection & Advisory AI Privilege Escalation (F-24, F-25, §25, §134)
@@ -121,6 +121,12 @@ AgentPay is the control plane between autonomous AI agents and financial executi
 - **Verification Evidence (`tested against`)**: `apps/api/tests/unit/regressions/test_f06_production_runs_on_simulator.py::test_f06_production_rejects_simulator_payment_provider`, `apps/api/tests/unit/regressions/test_f07_sandbox_without_database_url.py::test_f07_sandbox_rejects_missing_database_url`, `apps/api/tests/unit/regressions/test_f21_system_config_anonymous.py::test_f21_system_config_requires_authentication`, `apps/api/tests/unit/test_production_serving.py::test_inflight_concurrency_limit_returns_503_server_busy`, `apps/api/tests/unit/properties/test_property_38_live_credential_guard.py::test_any_live_credential_aborts_naming_variables_not_values`.
 
 ---
+
+### TM-15 — Approval Context Disclosure Through Resume Validation (F-106)
+
+- **Threat (STRIDE: I)**: An authenticated caller supplies another principal's approval ID on an action or cart-checkout request. Validation can disclose that approval's persisted purpose in a mismatch error before execution authorization runs.
+- **Mitigation**: `_approval_intent_purpose` checks caller authorization against the tenant-scoped approval before restoring its purpose or returning any bound-purpose mismatch. The check applies to both action and cart resume handlers and their aliases; supplying an approval ID does not grant access to its context.
+- **Verification evidence**: `apps/api/tests/unit/regressions/test_approval_intent_visibility.py` covers buyer and agent credentials, both handlers, and supplied or omitted purpose. All eight cases failed before the change; the API regression selection passed 139 tests after the correction. Independent local ASGI reproduction established the original disclosure on all four route aliases with memory and SQLite stores. No unauthorized payment or cross-tenant disclosure was demonstrated.
 
 ## 3. Residual Risks & Future Hardening
 

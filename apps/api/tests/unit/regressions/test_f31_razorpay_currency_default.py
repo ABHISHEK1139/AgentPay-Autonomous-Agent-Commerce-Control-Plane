@@ -94,6 +94,19 @@ def test_f31_razorpay_webhook_does_not_default_currency_to_inr() -> None:
         auth=False,
     )
 
-    # UNMODIFIED: Currency is forcefully defaulted to "INR" in app.py:1648 and succeeds with 200
-    # FIXED: Missing currency is rejected as invalid input (400 INVALID_PAYLOAD or 400 INVALID_PAYMENT), NEVER defaulted to "INR"
-    assert resp.status_code == 400, f"Expected 400 for missing currency, got {resp.status_code}"
+    # F-42: missing currency is quarantined for reconciliation and never defaulted to INR.
+    assert resp.status_code == 202, f"Expected 202 QUARANTINED, got {resp.status_code}: {resp.body}"
+    assert resp.body.get("status") == "QUARANTINED"
+    assert app.webhook_event_repo is not None
+    stored_event = app.webhook_event_repo.find_by_provider_event(
+        provider="razorpay",
+        event_id=f"payment.captured:pay_rzp_f31_01:{payload['created_at']}",
+    )
+    assert stored_event is not None
+    assert stored_event.status.value == "QUARANTINED"
+    unchanged_attempt = app.orchestrator._payment_repo.get(tenant_id, attempt.attempt_id)
+    assert unchanged_attempt is not None
+    assert unchanged_attempt.status is PaymentStatus.CREATED
+    unchanged_order = app.orchestrator._order_repo.get(tenant_id, order.order_id)
+    assert unchanged_order is not None
+    assert unchanged_order.status is OrderStatus.PENDING_PAYMENT

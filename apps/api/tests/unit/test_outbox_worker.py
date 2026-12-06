@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import threading
+from dataclasses import replace
 from datetime import UTC, datetime, timedelta
 from typing import Any
 from unittest.mock import MagicMock
@@ -287,6 +288,9 @@ def test_background_worker_run_once_integration() -> None:
 
     # Mock payment reconciler
     reconciler = MagicMock()
+    reconciler.reconcile_timeout.return_value = replace(
+        stuck_payment, status=PaymentStatus.CAPTURED
+    )
 
     worker = BackgroundWorker(
         outbox_repo=outbox_repo,
@@ -368,6 +372,9 @@ def test_standalone_agentpay_worker_runtime() -> None:
     approval_repo.save("tenant_s", stale_app)
 
     reconciler = MagicMock()
+    reconciler.reconcile_timeout.return_value = replace(
+        stuck_payment, status=PaymentStatus.CAPTURED
+    )
 
     worker = StandaloneWorker(
         outbox_repo=outbox_repo,

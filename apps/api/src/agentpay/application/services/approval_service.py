@@ -11,8 +11,10 @@ Enforces:
 
 from __future__ import annotations
 
+import math
 import uuid
-from datetime import UTC, datetime
+from dataclasses import replace
+from datetime import UTC, datetime, timedelta
 from typing import Final
 
 from agentpay.application.ports.approval_port import ApprovalRepository
@@ -21,6 +23,7 @@ from agentpay.domain.approval import Approval, ApprovalBinding, ApprovalPolicy, 
 from agentpay.domain.errors import (
     ApprovalAuthorizationError,
     ApprovalBindingMismatchError,
+    ApprovalExpiredError,
     CrossTenantAccessError,
     InvalidApprovalError,
 )
@@ -39,9 +42,19 @@ class ApprovalService:
         self,
         approval_repo: ApprovalRepository | None = None,
         approval_policy: ApprovalPolicy | None = None,
+        pending_ttl_seconds: float = 900.0,
+        execution_window_seconds: float = 300.0,
     ) -> None:
+        for name, value in (
+            ("pending_ttl_seconds", pending_ttl_seconds),
+            ("execution_window_seconds", execution_window_seconds),
+        ):
+            if not math.isfinite(value) or value <= 0:
+                raise InvalidApprovalError(f"{name} must be a positive finite number")
         self._repo = approval_repo
         self._approval_policy = approval_policy
+        self._pending_ttl = timedelta(seconds=pending_ttl_seconds)
+        self._execution_window = timedelta(seconds=execution_window_seconds)
 
     def create_approval(
         self,
@@ -76,12 +89,15 @@ class ApprovalService:
         )
 
         approval_id = f"appr_{uuid.uuid4().hex[:16]}"
+        created_at = requested_at or datetime.now(UTC)
         approval = Approval(
             approval_id=approval_id,
             tenant_id=tenant_id,
             binding=binding,
-            requested_at=requested_at or datetime.now(UTC),
+            requested_at=created_at,
             reason=reason,
+            expires_at=created_at + self._pending_ttl,
+            intent_purpose=action.intent.purpose,
         )
 
         if self._repo is not None:
@@ -145,7 +161,13 @@ class ApprovalService:
             caller_principal_id=caller_principal_id,
         )
 
-        updated = approval.approve(approver_id, decided_at)
+        now = decided_at or datetime.now(UTC)
+        approval = self._with_pending_deadline(approval)
+        self._expire_pending_if_needed(approval, now)
+        updated = replace(
+            approval.approve(approver_id, now),
+            execution_expires_at=now + self._execution_window,
+        )
         self._repo_save(tenant_id, updated, expected_status=approval.status)
         return updated
 
@@ -169,7 +191,10 @@ class ApprovalService:
             caller_principal_id=caller_principal_id,
         )
 
-        updated = approval.reject(approver_id, reason, decided_at)
+        now = decided_at or datetime.now(UTC)
+        approval = self._with_pending_deadline(approval)
+        self._expire_pending_if_needed(approval, now)
+        updated = approval.reject(approver_id, reason, now)
         self._repo_save(tenant_id, updated, expected_status=approval.status)
         return updated
 
@@ -181,9 +206,40 @@ class ApprovalService:
     ) -> Approval:
         """Mark an approved request as consumed upon execution (§20)."""
         approval = self._get_or_raise(tenant_id, approval_id)
-        updated = approval.consume(consumed_at)
+        now = consumed_at or datetime.now(UTC)
+        if approval.is_approved and approval.execution_expires_at is None:
+            decided_at = approval.decided_at or approval.requested_at
+            approval = replace(
+                approval,
+                execution_expires_at=decided_at + self._execution_window,
+            )
+        if (
+            approval.is_approved
+            and approval.execution_expires_at is not None
+            and now >= approval.execution_expires_at
+        ):
+            expired = approval.expire(now)
+            self._repo_save(tenant_id, expired, expected_status=ApprovalStatus.APPROVED)
+            raise ApprovalExpiredError("Approval execution window has expired")
+        updated = approval.consume(now)
         self._repo_save(tenant_id, updated, expected_status=approval.status)
         return updated
+
+    def _with_pending_deadline(self, approval: Approval) -> Approval:
+        if approval.expires_at is not None:
+            return approval
+        return replace(
+            approval,
+            expires_at=approval.requested_at + self._pending_ttl,
+        )
+
+    def _expire_pending_if_needed(self, approval: Approval, now: datetime) -> None:
+        if approval.status is ApprovalStatus.EXPIRED:
+            raise ApprovalExpiredError("Approval has expired")
+        if approval.expires_at is not None and now >= approval.expires_at:
+            expired = approval.expire(now)
+            self._repo_save(approval.tenant_id, expired, expected_status=ApprovalStatus.PENDING)
+            raise ApprovalExpiredError("Approval decision window has expired")
 
     def _repo_save(
         self,

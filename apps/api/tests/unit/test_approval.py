@@ -2,7 +2,8 @@
 
 from __future__ import annotations
 
-from datetime import UTC, datetime
+from dataclasses import replace
+from datetime import UTC, datetime, timedelta
 
 import pytest
 from hypothesis import given
@@ -34,6 +35,7 @@ from agentpay.domain.errors import (
     ApprovalBindingMismatchError,
     ApprovalConcurrencyError,
     CrossTenantAccessError,
+    DomainError,
     InvalidApprovalTransitionError,
 )
 from agentpay.domain.identity import UserRole
@@ -180,6 +182,150 @@ def test_approval_service_creation_and_binding_verification() -> None:
     )
     assert granted.status == ApprovalStatus.APPROVED
     assert repo.get("tenant_01", approval.approval_id) == granted
+
+
+def test_expired_pending_approval_cannot_be_granted_or_rejected() -> None:
+    repo = InMemoryApprovalRepository()
+    service = ApprovalService(approval_repo=repo)
+    requested_at = datetime.now(UTC) - timedelta(days=1)
+    approval = service.create_approval(
+        make_action_request(), "tenant_01", requested_at=requested_at
+    )
+
+    for operation in ("grant", "reject"):
+        with pytest.raises(DomainError) as raised:
+            if operation == "grant":
+                service.grant_approval(
+                    approval.approval_id,
+                    "finance_lead",
+                    "tenant_01",
+                    decided_at=datetime.now(UTC),
+                    approver_role=UserRole.FINANCE,
+                    caller_principal_id="finance_lead",
+                )
+            else:
+                service.reject_approval(
+                    approval.approval_id,
+                    "finance_lead",
+                    "No longer appropriate",
+                    "tenant_01",
+                    decided_at=datetime.now(UTC),
+                    approver_role=UserRole.FINANCE,
+                    caller_principal_id="finance_lead",
+                )
+        assert raised.value.code == "APPROVAL_EXPIRED"
+        stored = repo.get("tenant_01", approval.approval_id)
+        assert stored is not None
+        assert stored.status is ApprovalStatus.EXPIRED
+
+
+def test_approved_approval_cannot_be_consumed_after_execution_window() -> None:
+    repo = InMemoryApprovalRepository()
+    service = ApprovalService(approval_repo=repo)
+    now = datetime.now(UTC)
+    approval = service.create_approval(make_action_request(), "tenant_01", requested_at=now)
+    service.grant_approval(
+        approval.approval_id,
+        "finance_lead",
+        "tenant_01",
+        decided_at=now,
+        approver_role=UserRole.FINANCE,
+        caller_principal_id="finance_lead",
+    )
+
+    with pytest.raises(DomainError) as raised:
+        service.consume_approval(
+            approval.approval_id,
+            "tenant_01",
+            consumed_at=now + timedelta(days=1),
+        )
+    assert raised.value.code == "APPROVAL_EXPIRED"
+    stored = repo.get("tenant_01", approval.approval_id)
+    assert stored is not None
+    assert stored.status is ApprovalStatus.EXPIRED
+
+
+def test_legacy_pending_approval_uses_configured_ttl() -> None:
+    repo = InMemoryApprovalRepository()
+    service = ApprovalService(approval_repo=repo, pending_ttl_seconds=60)
+    approval = service.create_approval(
+        make_action_request(),
+        "tenant_01",
+        requested_at=datetime.now(UTC) - timedelta(minutes=2),
+    )
+    repo.save("tenant_01", replace(approval, expires_at=None))
+
+    with pytest.raises(DomainError) as raised:
+        service.grant_approval(
+            approval.approval_id,
+            "finance_lead",
+            "tenant_01",
+            approver_role=UserRole.FINANCE,
+            caller_principal_id="finance_lead",
+        )
+
+    assert raised.value.code == "APPROVAL_EXPIRED"
+    stored = repo.get("tenant_01", approval.approval_id)
+    assert stored is not None
+    assert stored.status is ApprovalStatus.EXPIRED
+    assert stored.expires_at is not None
+
+
+def test_legacy_approved_approval_uses_configured_execution_window() -> None:
+    repo = InMemoryApprovalRepository()
+    service = ApprovalService(approval_repo=repo, execution_window_seconds=60)
+    now = datetime.now(UTC)
+    approval = service.create_approval(make_action_request(), "tenant_01", requested_at=now)
+    service.grant_approval(
+        approval.approval_id,
+        "finance_lead",
+        "tenant_01",
+        decided_at=now,
+        approver_role=UserRole.FINANCE,
+        caller_principal_id="finance_lead",
+    )
+    approved = repo.get("tenant_01", approval.approval_id)
+    assert approved is not None
+    repo.save("tenant_01", replace(approved, execution_expires_at=None))
+
+    with pytest.raises(DomainError) as raised:
+        service.consume_approval(
+            approval.approval_id,
+            "tenant_01",
+            consumed_at=now + timedelta(minutes=2),
+        )
+
+    assert raised.value.code == "APPROVAL_EXPIRED"
+    stored = repo.get("tenant_01", approval.approval_id)
+    assert stored is not None
+    assert stored.status is ApprovalStatus.EXPIRED
+    assert stored.execution_expires_at is not None
+
+
+def test_atomic_consume_rejects_legacy_approval_without_execution_deadline() -> None:
+    repo = InMemoryApprovalRepository()
+    service = ApprovalService(approval_repo=repo)
+    now = datetime.now(UTC)
+    approval = service.create_approval(make_action_request(), "tenant_01", requested_at=now)
+    service.grant_approval(
+        approval.approval_id,
+        "finance_lead",
+        "tenant_01",
+        decided_at=now,
+        approver_role=UserRole.FINANCE,
+        caller_principal_id="finance_lead",
+    )
+    approved = repo.get("tenant_01", approval.approval_id)
+    assert approved is not None
+    repo.save("tenant_01", replace(approved, execution_expires_at=None))
+
+    with pytest.raises(DomainError) as raised:
+        repo.atomic_consume("tenant_01", approval.approval_id)
+
+    assert raised.value.code == "APPROVAL_EXPIRED"
+    stored = repo.get("tenant_01", approval.approval_id)
+    assert stored is not None
+    assert stored.status is ApprovalStatus.EXPIRED
 
 
 def test_approval_policy_tiers() -> None:

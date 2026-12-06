@@ -1,5 +1,6 @@
 import React, { useState } from "react";
 import { Badge, BadgeVariant } from "../../components/ui/Badge";
+import { formatMinorCurrency } from "../../services/money";
 import { PipelineExecution, PipelineStep } from "../../types/pipeline";
 import { StepDrawer } from "./StepDrawer";
 import { StepNode } from "./StepNode";
@@ -46,12 +47,7 @@ export const PipelineVisualizer: React.FC<PipelineVisualizerProps> = ({ executio
     document.getElementById(`pipeline-step-${index}`)?.focus();
   };
 
-  const formatMoney = () =>
-    new Intl.NumberFormat("en-IN", {
-      style: "currency",
-      currency: execution.currency,
-      minimumFractionDigits: 2,
-    }).format(execution.amountMinor / 100);
+  const formatMoney = () => formatMinorCurrency(execution.amountMinor, execution.currency);
 
   const badge = getOverallBadge(execution.overallStatus);
   const completedSteps = execution.steps.filter((step) => step.status !== "IDLE" && step.status !== "RUNNING").length;
@@ -89,7 +85,7 @@ export const PipelineVisualizer: React.FC<PipelineVisualizerProps> = ({ executio
         <p className="text-xs text-slate-500">
           Select a step to inspect its evidence. Use arrow keys to move between steps.
         </p>
-        <span className="hidden sm:inline text-[10px] font-mono uppercase tracking-wider text-slate-400">§111 Live transaction viewer</span>
+        <span className="hidden sm:inline text-[10px] font-mono uppercase tracking-wider text-slate-400">§111 Demo transaction viewer</span>
       </div>
 
       <div className="grid grid-cols-2 md:grid-cols-5 gap-3" role="group" aria-label="Transaction pipeline steps">

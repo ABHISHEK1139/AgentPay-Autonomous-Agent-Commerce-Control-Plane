@@ -294,7 +294,11 @@ class InMemoryStripeSimulator(PaymentProvider):
             "data": {
                 "provider_payment_id": obj.get("id"),
                 "amount": obj.get("amount"),
-                "currency": (obj.get("currency") or "INR").upper(),
+                "currency": (
+                    obj.get("currency").upper()
+                    if isinstance(obj.get("currency"), str) and obj.get("currency").strip()
+                    else None
+                ),
                 "status": obj.get("status"),
                 "failure_reason": obj.get("last_payment_error", {}).get("message"),
                 "received_at": datetime.now(UTC).isoformat(),

@@ -8,6 +8,7 @@ Enforces:
 from __future__ import annotations
 
 import threading
+from datetime import UTC, datetime
 
 from agentpay.application.ports.approval_port import ApprovalRepository
 from agentpay.domain.approval import (
@@ -18,6 +19,7 @@ from agentpay.domain.approval import (
 from agentpay.domain.errors import (
     ApprovalBindingMismatchError,
     ApprovalConcurrencyError,
+    ApprovalExpiredError,
     CrossTenantAccessError,
     InvalidCommerceError,
 )
@@ -97,6 +99,13 @@ class InMemoryApprovalRepository(ApprovalRepository):
                 raise ApprovalBindingMismatchError(
                     f"Approval is in status '{approval.status.value}', not APPROVED"
                 )
-            consumed = approval.consume()
+            now = datetime.now(UTC)
+            if approval.execution_expires_at is None:
+                tenant_store[approval_id] = approval.expire(now)
+                raise ApprovalExpiredError("Approval has no execution deadline")
+            if now >= approval.execution_expires_at:
+                tenant_store[approval_id] = approval.expire(now)
+                raise ApprovalExpiredError("Approval execution window has expired")
+            consumed = approval.consume(now)
             tenant_store[approval_id] = consumed
             return consumed

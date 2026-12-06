@@ -4,7 +4,7 @@ from __future__ import annotations
 
 from datetime import UTC, datetime
 
-from sqlalchemy import BigInteger, DateTime, ForeignKey, Index, String, Text
+from sqlalchemy import BigInteger, DateTime, ForeignKeyConstraint, Index, String, Text
 from sqlalchemy.orm import Mapped, mapped_column, relationship
 
 from agentpay.infrastructure.database.base import Base
@@ -21,7 +21,6 @@ class RefundModel(Base):
     tenant_id: Mapped[str] = mapped_column(String(64), nullable=False, index=True)
     payment_attempt_id: Mapped[str] = mapped_column(
         String(64),
-        ForeignKey("payment_attempts.attempt_id", ondelete="CASCADE"),
         nullable=False,
         index=True,
     )
@@ -34,11 +33,15 @@ class RefundModel(Base):
         nullable=False,
     )
 
-    payment_attempt: Mapped[PaymentAttemptModel | None] = relationship(
-        "PaymentAttemptModel",
-        foreign_keys=[payment_attempt_id],
-        primaryjoin="RefundModel.payment_attempt_id == foreign(PaymentAttemptModel.attempt_id)",
+    __table_args__ = (
+        ForeignKeyConstraint(
+            ["tenant_id", "payment_attempt_id"],
+            ["payment_attempts.tenant_id", "payment_attempts.attempt_id"],
+            ondelete="CASCADE",
+        ),
     )
+
+    payment_attempt: Mapped[PaymentAttemptModel | None] = relationship("PaymentAttemptModel")
 
 
 class IdempotencyRecordModel(Base):

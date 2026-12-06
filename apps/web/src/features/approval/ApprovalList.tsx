@@ -1,6 +1,7 @@
 import React from "react";
 import { Badge, BadgeVariant } from "../../components/ui/Badge";
 import { Button } from "../../components/ui/Button";
+import { formatMinorCurrency } from "../../services/money";
 import { ApprovalItem } from "../../types/approval";
 
 interface ApprovalListProps {
@@ -20,7 +21,7 @@ export const ApprovalList: React.FC<ApprovalListProps> = ({ approvals, onSelect 
       case "REJECTED":
         return { variant: "danger", label: "REJECTED" };
       default:
-        return { variant: "neutral", label: status };
+        return { variant: "neutral", label: status ?? "Unknown" };
     }
   };
 
@@ -36,7 +37,7 @@ export const ApprovalList: React.FC<ApprovalListProps> = ({ approvals, onSelect 
             Human Approval Review Queue (§66)
           </h2>
           <p className="text-xs text-slate-500 mt-0.5">
-            Cryptographically bound pending authorizations requiring human oversight.
+            Review supplied approval facts. Unreported context is shown as Unknown.
           </p>
         </div>
         <span
@@ -67,26 +68,26 @@ export const ApprovalList: React.FC<ApprovalListProps> = ({ approvals, onSelect 
                     <span className="font-mono text-xs font-bold text-slate-800">{item.id}</span>
                     <Badge variant={badge.variant}>{badge.label}</Badge>
                     <span className="text-[11px] text-slate-400 font-mono">
-                      v{item.actionVersion} • {new Date(item.createdAt).toLocaleTimeString()}
+                      v{item.actionVersion ?? "Unknown"} • {item.createdAt ? new Date(item.createdAt).toLocaleTimeString() : "Unknown"}
                     </span>
                   </div>
 
                   <h3 className="text-sm font-semibold text-slate-900">
-                    {item.what.actionDescription} —{" "}
-                    <span className="text-blue-600">{item.product.title}</span>
+                    {item.what.actionDescription ?? "Unknown action"} —{" "}
+                    <span className="text-blue-600">{item.product.title ?? "Unknown product"}</span>
                   </h3>
 
                   <div className="flex flex-wrap items-center gap-3 text-xs text-slate-500">
                     <span>
-                      Agent: <strong className="text-slate-700">{item.who.agentName}</strong>
+                      Agent: <strong className="text-slate-700">{item.who.agentName ?? "Unknown"}</strong>
                     </span>
                     <span>•</span>
                     <span>
-                      Principal: <strong className="text-slate-700">{item.who.principalName}</strong>
+                      Principal: <strong className="text-slate-700">{item.who.principalName ?? "Unknown"}</strong>
                     </span>
                     <span>•</span>
                     <span>
-                      Merchant: <strong className="text-slate-700">{item.merchant.name}</strong>
+                      Merchant: <strong className="text-slate-700">{item.merchant.name ?? "Unknown"}</strong>
                     </span>
                   </div>
                 </div>
@@ -94,10 +95,10 @@ export const ApprovalList: React.FC<ApprovalListProps> = ({ approvals, onSelect 
                 <div className="flex items-center gap-4">
                   <div className="text-right">
                     <div className="text-base font-mono font-bold text-slate-900">
-                      {item.howMuch.formatted}
+                      {formatMinorCurrency(item.howMuch.amountMinor, item.howMuch.currency)}
                     </div>
                     <div className="text-[10px] text-slate-500 font-mono">
-                      Risk: {item.risk.level} ({item.risk.score})
+                      Risk: {item.risk.level ?? "Unknown"} ({item.risk.score ?? "Unknown"})
                     </div>
                   </div>
 

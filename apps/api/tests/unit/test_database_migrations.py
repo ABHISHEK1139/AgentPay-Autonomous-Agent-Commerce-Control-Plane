@@ -158,7 +158,7 @@ def test_alembic_current_and_heads_inspection() -> None:
 
     script = ScriptDirectory.from_config(config)
     heads = script.get_heads()
-    assert heads == ["0009_shared_state_proto_sessions"]
+    assert heads == ["0016_execution_ownership"]
 
     rev1 = script.get_revision("0001_initial_schema")
     assert rev1 is not None
@@ -203,6 +203,39 @@ def test_alembic_current_and_heads_inspection() -> None:
     assert rev9 is not None
     assert rev9.doc == "shared_state_and_protocol_sessions"
     assert rev9.down_revision == "0008_webhook_replay_identity"
+
+    rev10 = script.get_revision("0010_daily_spend_ledger")
+    assert rev10 is not None
+    assert rev10.doc == "durable shared daily spend ledger"
+    assert rev10.down_revision == "0009_shared_state_proto_sessions"
+
+    rev11 = script.get_revision("0011_audit_chain_unique")
+    assert rev11 is not None
+    assert rev11.doc == "prevent audit chain forks across processes"
+    assert rev11.down_revision == "0010_daily_spend_ledger"
+
+    rev12 = script.get_revision("0012_emergency_pause_scope")
+    assert rev12 is not None
+    assert rev12.doc == "widen emergency pause scopes for maximum-length tenant IDs"
+    assert rev12.down_revision == "0011_audit_chain_unique"
+
+    rev13 = script.get_revision("0013_approval_expiry")
+    assert rev13 is not None
+    assert rev13.doc == "bound approval decision and execution windows"
+    assert rev13.down_revision == "0012_emergency_pause_scope"
+
+    rev14 = script.get_revision("0014_approval_intent_context")
+    assert rev14 is not None
+    assert rev14.doc == "Persist original intent context for approved action execution."
+    assert rev14.down_revision == "0013_approval_expiry"
+
+    rev15 = script.get_revision("0015_reconciliation_retries")
+    assert rev15 is not None
+    assert rev15.down_revision == "0014_approval_intent_context"
+
+    rev16 = script.get_revision("0016_execution_ownership")
+    assert rev16 is not None
+    assert rev16.down_revision == "0015_reconciliation_retries"
 
 
 def test_revision_ids_fit_postgres_version_column() -> None:

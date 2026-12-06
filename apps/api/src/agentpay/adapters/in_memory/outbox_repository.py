@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import threading
+from dataclasses import replace
 from datetime import UTC, datetime
 
 from agentpay.domain.outbox import OutboxEvent, OutboxStatus
@@ -48,7 +49,7 @@ class InMemoryOutboxRepository:
             claimed = eligible[:limit]
             for evt in claimed:
                 evt.claim(worker_id=worker_id, lease_seconds=lease_seconds, at=now)
-            return claimed
+            return [replace(evt, payload=dict(evt.payload)) for evt in claimed]
 
     def list_pending(self, tenant_id: str | None = None, limit: int = 100) -> list[OutboxEvent]:
         """Lists pending outbox events eligible for dispatch, ordered by created_at."""
@@ -61,12 +62,41 @@ class InMemoryOutboxRepository:
             events.sort(key=lambda e: e.created_at)
             return events[:limit]
 
-    def mark_dispatched(self, tenant_id: str, event_id: str) -> None:
-        """Marks an event as DISPATCHED and releases lease."""
+    @staticmethod
+    def _can_transition(
+        event: OutboxEvent,
+        worker_id: str | None,
+        locked_until: datetime | None,
+        now: datetime,
+    ) -> bool:
+        if event.status in (OutboxStatus.DISPATCHED, OutboxStatus.FAILED):
+            return False
+        if worker_id is None and locked_until is None:
+            return True  # Legacy synchronous maintenance calls.
+        return (
+            worker_id is not None
+            and locked_until is not None
+            and event.status is OutboxStatus.PROCESSING
+            and event.locked_by == worker_id
+            and event.locked_until == locked_until
+            and locked_until > now
+        )
+
+    def mark_dispatched(
+        self,
+        tenant_id: str,
+        event_id: str,
+        *,
+        worker_id: str | None = None,
+        locked_until: datetime | None = None,
+    ) -> bool:
+        """Complete only the current lease; a stale worker cannot overwrite its replacement."""
         with self._lock:
             event = self._events.get((tenant_id, event_id))
-            if event:
+            if event and self._can_transition(event, worker_id, locked_until, datetime.now(UTC)):
                 event.mark_dispatched()
+                return True
+            return False
 
     def record_failure(
         self,
@@ -75,12 +105,18 @@ class InMemoryOutboxRepository:
         error: str,
         backoff_base_seconds: float = 2.0,
         at: datetime | None = None,
-    ) -> None:
-        """Records failure, computes exponential backoff, and updates event status."""
+        *,
+        worker_id: str | None = None,
+        locked_until: datetime | None = None,
+    ) -> bool:
+        """Retry only the current lease, without reopening a completed event."""
+        now = at or datetime.now(UTC)
         with self._lock:
             event = self._events.get((tenant_id, event_id))
-            if event:
-                event.record_failure(error, backoff_base_seconds=backoff_base_seconds, at=at)
+            if event and self._can_transition(event, worker_id, locked_until, now):
+                event.record_failure(error, backoff_base_seconds=backoff_base_seconds, at=now)
+                return True
+            return False
 
     def count(self, tenant_id: str | None = None, status: OutboxStatus | None = None) -> int:
         """Returns count of events matching criteria."""

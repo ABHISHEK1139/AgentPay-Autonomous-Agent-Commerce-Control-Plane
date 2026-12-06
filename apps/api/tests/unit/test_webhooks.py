@@ -142,6 +142,226 @@ def test_webhook_invalid_signature_returns_401() -> None:
     assert resp.body["error"]["code"] == "INVALID_WEBHOOK_SIGNATURE"
 
 
+def test_processing_webhook_replay_with_different_payload_is_rejected() -> None:
+    app, client, seeded = _seed_test_env("tenant_01")
+    assert app.webhook_event_repo is not None
+    app.webhook_event_repo.claim_event(
+        provider="mock",
+        event_id="evt_payload_mismatch_processing",
+        payload_hash="different-verified-payload",
+    )
+
+    response = client.post_webhook(
+        "payment.captured",
+        {
+            "event_id": "evt_payload_mismatch_processing",
+            "event_type": "payment.captured",
+            "provider": "mock",
+            "attempt_id": "att_test_01",
+            "amount_minor": 129900,
+            "currency": "INR",
+        },
+    )
+
+    assert response.status_code == 409
+    assert response.body["error"]["code"] == "WEBHOOK_PAYLOAD_MISMATCH"
+    stored_attempt = seeded["payment_repo"].get("tenant_01", "att_test_01")
+    assert stored_attempt is not None and stored_attempt.status is PaymentStatus.CREATED
+
+
+@pytest.mark.parametrize("prior_hash", ["previous-verified-payload", None])
+def test_transient_failed_webhook_retry_rejects_a_changed_or_unbound_payload(
+    prior_hash: str | None,
+) -> None:
+    app, client, seeded = _seed_test_env("tenant_01")
+    assert app.webhook_event_repo is not None
+    failed, created = app.webhook_event_repo.claim_event(
+        provider="mock",
+        event_id="evt_failed_payload_mismatch",
+        payload_hash=prior_hash,
+    )
+    assert created
+    app.webhook_event_repo.save(failed.mark_failed("RECONCILIATION_FAILED"))
+
+    response = client.post_webhook(
+        "payment.captured",
+        {
+            "event_id": "evt_failed_payload_mismatch",
+            "event_type": "payment.captured",
+            "provider": "mock",
+            "attempt_id": "att_test_01",
+            "amount_minor": 129900,
+            "currency": "INR",
+        },
+    )
+
+    assert response.status_code == 409
+    assert response.body["error"]["code"] == "WEBHOOK_PAYLOAD_MISMATCH"
+    stored_attempt = seeded["payment_repo"].get("tenant_01", "att_test_01")
+    assert stored_attempt is not None and stored_attempt.status is PaymentStatus.CREATED
+    current = app.webhook_event_repo.find_by_provider_event("mock", "evt_failed_payload_mismatch")
+    assert current is not None and current.status is WebhookEventStatus.FAILED
+
+
+def test_superseded_webhook_claim_does_not_poison_retry_cache(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    app, client, _ = _seed_test_env("tenant_01")
+    event_repo = app.webhook_event_repo
+    assert event_repo is not None
+    original_claim = event_repo.claim_for_reconciliation
+    call_count = 0
+
+    def supersede_once(event_pk: str, attempt_count: int, payload_hash: str | None) -> bool:
+        nonlocal call_count
+        call_count += 1
+        current = event_repo.get(event_pk)
+        assert current is not None
+        event_repo.save(current.mark_failed("RECONCILIATION_FAILED"))
+        return False
+
+    monkeypatch.setattr(event_repo, "claim_for_reconciliation", supersede_once)
+    payload = {
+        "event_id": "evt_superseded_claim_retry",
+        "event_type": "payment.captured",
+        "provider": "mock",
+        "attempt_id": "att_test_01",
+        "amount_minor": 129900,
+        "currency": "INR",
+    }
+    first = client.post_webhook("payment.captured", payload)
+
+    monkeypatch.setattr(event_repo, "claim_for_reconciliation", original_claim)
+    second = client.post_webhook("payment.captured", payload)
+
+    assert first.status_code == 503
+    assert first.body["error"]["code"] == "WEBHOOK_CLAIM_SUPERSEDED"
+    assert second.status_code == 200
+    assert second.body["status"] == "PROCESSED"
+    assert call_count == 1
+
+
+@pytest.mark.parametrize(
+    "failure_location",
+    ["refund_save", "inventory_release", "inventory_release_after_commit"],
+)
+@pytest.mark.parametrize("with_refund_id", [True, False])
+def test_in_memory_refund_retry_completes_after_partial_settlement_failure(
+    failure_location: str,
+    with_refund_id: bool,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from agentpay.adapters.in_memory.payment_repository import InMemoryRefundRepository
+    from agentpay.domain.payments import Refund
+
+    class FailRefundSaveOnce(InMemoryRefundRepository):
+        def __init__(self, fail_once: bool) -> None:
+            super().__init__()
+            self.fail_once = fail_once
+
+        def save(self, tenant_id: str, refund: Refund) -> None:
+            if self.fail_once:
+                self.fail_once = False
+                super().save(tenant_id, refund)
+                raise RuntimeError("simulated refund repository failure")
+            super().save(tenant_id, refund)
+
+    from dataclasses import replace
+
+    app, client, seeded = _seed_test_env("tenant_01")
+    refund_repo = FailRefundSaveOnce(failure_location == "refund_save")
+    app.refund_repo = refund_repo
+    app.reconciler._refund_repo = refund_repo
+    attempt_repo = seeded["payment_repo"]
+    captured = replace(
+        seeded["attempt"],
+        amount=Money(129900, "INR"),
+        status=PaymentStatus.CAPTURED,
+        provider="stripe",
+        provider_payment_id="pi_refund_retry_failure",
+    )
+    attempt_repo.save("tenant_01", captured)
+    order_repo = app.orchestrator._order_repo
+    inventory_repo = seeded["inventory_repo"]
+    assert order_repo is not None
+    pending_order = order_repo.get("tenant_01", "ord_test_01")
+    assert pending_order is not None
+    order_repo.save("tenant_01", replace(pending_order, status=OrderStatus.CONFIRMED))
+    inventory_repo.reserve("tenant_01", "var_01", pending_order.quantity)
+    if failure_location in ("inventory_release", "inventory_release_after_commit"):
+        original_release_once = inventory_repo.release_once
+        fail_release_once = True
+
+        def fail_inventory_release_once(
+            tenant_id: str, variant_id: str, qty: int, operation_id: str
+        ) -> Any:
+            nonlocal fail_release_once
+            if fail_release_once:
+                fail_release_once = False
+                if failure_location == "inventory_release_after_commit":
+                    original_release_once(tenant_id, variant_id, qty, operation_id)
+                raise RuntimeError("simulated inventory release failure")
+            return original_release_once(tenant_id, variant_id, qty, operation_id)
+
+        monkeypatch.setattr(inventory_repo, "release_once", fail_inventory_release_once)
+    assert app.provider_mapping_repo is not None
+    app.provider_mapping_repo.save(
+        ProviderTransactionMapping(
+            mapping_id="map_refund_retry_failure",
+            tenant_id="tenant_01",
+            attempt_id=captured.attempt_id,
+            provider="stripe",
+            provider_payment_id="pi_refund_retry_failure",
+        )
+    )
+    payload = {
+        "id": "evt_refund_retry_failure",
+        "type": "charge.refunded",
+        "refund_id": "re_refund_retry_failure",
+        "data": {
+            "object": {
+                "id": "ch_refund_retry_failure",
+                "payment_intent": "pi_refund_retry_failure",
+                "amount": 129900,
+                "amount_refunded": 129900,
+                "currency": "inr",
+            }
+        },
+    }
+    if not with_refund_id:
+        del payload["refund_id"]
+
+    first = client.post_stripe_webhook(payload)
+    attempt_after_failure = attempt_repo.get("tenant_01", captured.attempt_id)
+    assert first.status_code == 500
+    assert attempt_after_failure is not None
+    expected_failed_payment_status = (
+        PaymentStatus.CAPTURED if failure_location == "refund_save" else PaymentStatus.REFUNDED
+    )
+    assert attempt_after_failure.status is expected_failed_payment_status
+    partially_settled_order = order_repo.get("tenant_01", "ord_test_01")
+    assert partially_settled_order is not None
+    assert partially_settled_order.status is OrderStatus.CONFIRMED
+    inventory_after_failure = inventory_repo.get("tenant_01", "var_01")
+    expected_reserved = 0 if failure_location == "inventory_release_after_commit" else 2
+    assert inventory_after_failure is not None
+    assert inventory_after_failure.reserved == expected_reserved
+    assert len(refund_repo.list_for_payment_attempt("tenant_01", captured.attempt_id)) == 1
+
+    second = client.post_stripe_webhook(payload)
+
+    assert second.status_code == 200
+    assert second.body["payment_status"] == PaymentStatus.REFUNDED.value, second.body
+    attempt_after_retry = attempt_repo.get("tenant_01", captured.attempt_id)
+    assert attempt_after_retry is not None
+    assert attempt_after_retry.status is PaymentStatus.REFUNDED
+    assert len(refund_repo.list_for_payment_attempt("tenant_01", captured.attempt_id)) == 1
+    refunded_order = order_repo.get("tenant_01", "ord_test_01")
+    assert refunded_order is not None and refunded_order.status is OrderStatus.REFUNDED
+    remaining_inventory = inventory_repo.get("tenant_01", "var_01")
+    assert remaining_inventory is not None and remaining_inventory.reserved == 0
+
+
 def test_webhook_mismatched_secret_returns_401() -> None:
     _, client, _ = _seed_test_env()
     payload = {
@@ -216,6 +436,47 @@ def test_webhook_duplicate_replay_returns_409() -> None:
     assert resp2.status_code == 200
     assert resp2.body["status"] == "DUPLICATE"
     assert resp2.body["previous_status"] == "PROCESSED"
+
+
+def test_cached_webhook_replay_with_different_payload_records_security_alert() -> None:
+    _, client, seeded = _seed_test_env("tenant_01")
+    event_id = "evt_cached_payload_mismatch"
+    first = client.post_webhook(
+        "payment.captured",
+        {
+            "event_id": event_id,
+            "event_type": "payment.captured",
+            "provider": "mock",
+            "attempt_id": "att_test_01",
+            "amount_minor": 129900,
+            "currency": "INR",
+        },
+    )
+    assert first.status_code == 200
+    assert first.body["status"] == "PROCESSED"
+
+    changed = client.post_webhook(
+        "payment.captured",
+        {
+            "event_id": event_id,
+            "event_type": "payment.captured",
+            "provider": "mock",
+            "attempt_id": "att_test_01",
+            "amount_minor": 130000,
+            "currency": "INR",
+        },
+    )
+
+    assert changed.status_code == 200
+    assert changed.body["status"] == "DUPLICATE"
+    alerts = seeded["audit_ledger"].get_events("SYSTEM")
+    assert any(
+        event.event_type is AuditEventType.SECURITY_ALERT
+        and event.data.get("reason") == "WEBHOOK_PAYLOAD_MISMATCH"
+        for event in alerts
+    )
+    stored = seeded["payment_repo"].get("tenant_01", "att_test_01")
+    assert stored is not None and stored.status is PaymentStatus.CAPTURED
 
 
 def test_webhook_payment_captured_lifecycle() -> None:
@@ -303,6 +564,96 @@ def test_webhook_payment_failed_cancels_order_and_releases_inventory() -> None:
     cancelled_events = [e for e in events if e.event_type == AuditEventType.ORDER_CANCELLED]
     assert len(failed_events) >= 1
     assert len(cancelled_events) >= 1
+
+
+def test_failed_webhook_retry_recovers_after_inventory_release_committed_then_raised(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A retry must finish order settlement after inventory release's lost acknowledgement."""
+    _, client, env = _seed_test_env()
+    inventory_repo = env["inventory_repo"]
+    inventory_repo.reserve("tenant_01", "var_01", 2)
+    original_release_once = inventory_repo.release_once
+    fail_after_commit = True
+
+    def release_then_raise(tenant_id: str, variant_id: str, qty: int, operation_id: str) -> Any:
+        nonlocal fail_after_commit
+        inventory = original_release_once(tenant_id, variant_id, qty, operation_id)
+        if fail_after_commit:
+            fail_after_commit = False
+            raise RuntimeError("simulated lost inventory release acknowledgement")
+        return inventory
+
+    monkeypatch.setattr(inventory_repo, "release_once", release_then_raise)
+    payload = {
+        "event_id": "evt_failed_inventory_release_recovery",
+        "event_type": "payment.failed",
+        "attempt_id": "att_test_01",
+        "reason": "provider failure",
+    }
+
+    first = client.post_webhook("payment.failed", payload)
+    assert first.status_code == 500
+    after_first = inventory_repo.get("tenant_01", "var_01")
+    assert after_first is not None and after_first.reserved == 0
+
+    second = client.post_webhook("payment.failed", payload)
+    assert second.status_code == 200
+    assert second.body["status"] == "PROCESSED"
+    order = env["order_repo"].get("tenant_01", "ord_test_01")
+    assert order is not None and order.status is OrderStatus.CANCELLED
+    inventory = inventory_repo.get("tenant_01", "var_01")
+    assert inventory is not None and inventory.reserved == 0
+
+
+def test_legacy_refund_retry_completes_inventory_release_without_linked_order(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Recorded refund replay must retry legacy variant-based restock without an order row."""
+    from agentpay.adapters.in_memory.payment_repository import InMemoryRefundRepository
+
+    app, client, env = _seed_test_env()
+    refund_repo = InMemoryRefundRepository()
+    app.refund_repo = refund_repo
+    app.reconciler._refund_repo = refund_repo
+    app.reconciler._order_repo = None
+    payment_repo = env["payment_repo"]
+    attempt = env["attempt"]
+    payment_repo.save(
+        "tenant_01", attempt.transition_to(PaymentStatus.CAPTURED, provider_payment_id="cap_legacy")
+    )
+    inventory_repo = env["inventory_repo"]
+    inventory_repo.reserve("tenant_01", "var_01", 2)
+    original_release_once = inventory_repo.release_once
+    fail_before_mutation = True
+
+    def fail_before_release(tenant_id: str, variant_id: str, qty: int, operation_id: str) -> Any:
+        nonlocal fail_before_mutation
+        if fail_before_mutation:
+            fail_before_mutation = False
+            raise RuntimeError("simulated legacy inventory release failure")
+        return original_release_once(tenant_id, variant_id, qty, operation_id)
+
+    monkeypatch.setattr(inventory_repo, "release_once", fail_before_release)
+    payload = {
+        "event_id": "evt_legacy_refund_inventory_retry",
+        "event_type": "payment.refunded",
+        "attempt_id": attempt.attempt_id,
+        "refund_id": "ref_legacy_retry",
+        "variant_id": "var_01",
+        "quantity": 2,
+    }
+
+    first = client.post_webhook("payment.refunded", payload)
+    assert first.status_code == 500
+    inventory_after_failure = inventory_repo.get("tenant_01", "var_01")
+    assert inventory_after_failure is not None and inventory_after_failure.reserved == 2
+
+    second = client.post_webhook("payment.refunded", payload)
+    assert second.status_code == 200
+    assert second.body["status"] == "PROCESSED"
+    inventory_after_retry = inventory_repo.get("tenant_01", "var_01")
+    assert inventory_after_retry is not None and inventory_after_retry.reserved == 0
 
 
 def test_webhook_payment_refunded_creates_refund_and_restocks() -> None:
@@ -1149,7 +1500,8 @@ def test_b_wh_04_cross_tenant_event_replay_defense() -> None:
     )
     assert resp1.status_code == 200
 
-    # Second delivery with SAME event_id to tenant_02 is rejected under ADR-0008 with 200 DUPLICATE
+    # A replay crossing tenant boundaries is acknowledged as a duplicate and does
+    # not apply to the second tenant.
     resp2 = client.post_webhook(
         "payment.captured",
         payload={
@@ -1493,6 +1845,7 @@ def test_ap002_razorpay_secret_rotation() -> None:
 
     # Test valid with new key (different event_id)
     payload["event_id"] = "evt_rzp_rot_02"
+    payload["created_at"] = int(time.time()) + 1
     resp_new = client.post_razorpay_webhook(payload, secret="whsec_new_key_2")
     assert resp_new.status_code == 200
 
@@ -1532,6 +1885,577 @@ def test_ap002_stripe_webhook_valid_signature_success() -> None:
     assert resp.body["status"] == "PROCESSED"
     assert resp.body["payment_status"] == "CAPTURED"
     assert resp.body["order_status"] == "CONFIRMED"
+
+
+def test_stripe_cumulative_refund_webhooks_record_only_the_increment() -> None:
+    """Stripe charge.refunded.amount_refunded is cumulative, not the new refund delta."""
+    from dataclasses import replace
+
+    from agentpay.adapters.in_memory.payment_repository import InMemoryRefundRepository
+
+    app, client, seeded = _seed_test_env("tenant_01")
+    refund_repo = InMemoryRefundRepository()
+    app.refund_repo = refund_repo
+    app.reconciler._refund_repo = refund_repo
+    attempt_repo = seeded["payment_repo"]
+    captured = replace(
+        seeded["attempt"],
+        amount=Money(10000, "USD"),
+        status=PaymentStatus.CAPTURED,
+        provider="stripe",
+        provider_payment_id="pi_cumulative_refund",
+    )
+    attempt_repo.save("tenant_01", captured)
+    assert app.provider_mapping_repo is not None
+    app.provider_mapping_repo.save(
+        ProviderTransactionMapping(
+            mapping_id="map_stripe_cumulative_refund",
+            tenant_id="tenant_01",
+            attempt_id=captured.attempt_id,
+            provider="stripe",
+            provider_payment_id="pi_cumulative_refund",
+        )
+    )
+
+    def send_refund(event_id: str, amount_refunded: int) -> Any:
+        payload = {
+            "id": event_id,
+            "type": "charge.refunded",
+            "data": {
+                "object": {
+                    "id": f"ch_{event_id}",
+                    "payment_intent": "pi_cumulative_refund",
+                    "amount": 10000,
+                    "amount_refunded": amount_refunded,
+                    "currency": "usd",
+                }
+            },
+        }
+        return client.post_stripe_webhook(payload)
+
+    first = send_refund("evt_refund_cumulative_1", 2000)
+    second = send_refund("evt_refund_cumulative_2", 5000)
+    third = send_refund("evt_refund_cumulative_3", 10000)
+    stale = send_refund("evt_refund_cumulative_stale", 5000)
+
+    assert first.status_code == 200
+    assert second.status_code == 200
+    assert third.status_code == 200
+    assert stale.status_code == 200
+    recorded = refund_repo.list_for_payment_attempt("tenant_01", captured.attempt_id)
+    assert sorted(refund.amount.minor_units for refund in recorded) == [2000, 3000, 5000]
+    stored_attempt = attempt_repo.get("tenant_01", captured.attempt_id)
+    assert stored_attempt is not None and stored_attempt.status is PaymentStatus.REFUNDED
+
+
+def test_refund_without_provider_id_is_not_counted_twice_after_audit_failure(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from dataclasses import replace
+
+    from agentpay.adapters.in_memory.payment_repository import InMemoryRefundRepository
+
+    app, client, seeded = _seed_test_env("tenant_01")
+    refund_repo = InMemoryRefundRepository()
+    app.refund_repo = refund_repo
+    app.reconciler._refund_repo = refund_repo
+    captured = replace(
+        seeded["attempt"],
+        amount=Money(10000, "INR"),
+        status=PaymentStatus.CAPTURED,
+    )
+    seeded["payment_repo"].save("tenant_01", captured)
+    order_repo = app.orchestrator._order_repo
+    assert order_repo is not None
+    order = order_repo.get("tenant_01", "ord_test_01")
+    assert order is not None
+    order_repo.save("tenant_01", replace(order, status=OrderStatus.CONFIRMED))
+    inventory_repo = seeded["inventory_repo"]
+    inventory_repo.reserve("tenant_01", "var_01", order.quantity)
+
+    audit_ledger = seeded["audit_ledger"]
+    record_event = audit_ledger.record_event
+    fail_once = True
+
+    def fail_refund_audit_once(**kwargs: Any) -> Any:
+        nonlocal fail_once
+        if fail_once and kwargs.get("event_type") is AuditEventType.PAYMENT_REFUNDED:
+            fail_once = False
+            raise RuntimeError("simulated audit persistence failure")
+        return record_event(**kwargs)
+
+    monkeypatch.setattr(audit_ledger, "record_event", fail_refund_audit_once)
+    payload = {
+        "event_id": "evt_partial_refund_without_provider_id",
+        "event_type": "payment.refunded",
+        "provider": "mock",
+        "attempt_id": captured.attempt_id,
+        "amount_minor": 5000,
+        "currency": "INR",
+    }
+
+    first = client.post_webhook("payment.refunded", payload)
+    assert first.status_code == 500
+    assert len(refund_repo.list_for_payment_attempt("tenant_01", captured.attempt_id)) == 1
+
+    retry = client.post_webhook("payment.refunded", payload)
+
+    assert retry.status_code == 200
+    refunds = refund_repo.list_for_payment_attempt("tenant_01", captured.attempt_id)
+    assert len(refunds) == 1
+    assert refunds[0].amount == Money(5000, "INR")
+    stored_attempt = seeded["payment_repo"].get("tenant_01", captured.attempt_id)
+    assert stored_attempt is not None
+    assert stored_attempt.status is PaymentStatus.PARTIALLY_REFUNDED
+    recovered_order = order_repo.get("tenant_01", "ord_test_01")
+    assert recovered_order is not None and recovered_order.status is OrderStatus.CONFIRMED
+    inventory = inventory_repo.get("tenant_01", "var_01")
+    assert inventory is not None and inventory.reserved == order.quantity
+
+
+def test_stripe_refund_webhook_without_cumulative_amount_fails_closed() -> None:
+    """A missing Stripe amount_refunded must not fall back to charge.amount as a full refund."""
+    from dataclasses import replace
+
+    from agentpay.adapters.in_memory.payment_repository import InMemoryRefundRepository
+
+    app, client, seeded = _seed_test_env("tenant_01")
+    refund_repo = InMemoryRefundRepository()
+    app.refund_repo = refund_repo
+    app.reconciler._refund_repo = refund_repo
+    attempt_repo = seeded["payment_repo"]
+    captured = replace(
+        seeded["attempt"],
+        amount=Money(10000, "USD"),
+        status=PaymentStatus.CAPTURED,
+        provider="stripe",
+        provider_payment_id="pi_missing_refund_amount",
+    )
+    attempt_repo.save("tenant_01", captured)
+    assert app.provider_mapping_repo is not None
+    app.provider_mapping_repo.save(
+        ProviderTransactionMapping(
+            mapping_id="map_stripe_missing_refund_amount",
+            tenant_id="tenant_01",
+            attempt_id=captured.attempt_id,
+            provider="stripe",
+            provider_payment_id="pi_missing_refund_amount",
+        )
+    )
+
+    response = client.post_stripe_webhook(
+        {
+            "id": "evt_stripe_missing_refund_amount",
+            "type": "charge.refunded",
+            "data": {
+                "object": {
+                    "id": "ch_missing_refund_amount",
+                    "payment_intent": "pi_missing_refund_amount",
+                    "amount": 10000,
+                    "currency": "usd",
+                }
+            },
+        }
+    )
+
+    assert response.status_code == 400
+    assert response.body["error"]["code"] == "INVALID_PAYMENT"
+    stored_attempt = attempt_repo.get("tenant_01", captured.attempt_id)
+    assert stored_attempt is not None and stored_attempt.status is PaymentStatus.CAPTURED
+    assert refund_repo.list_for_payment_attempt("tenant_01", captured.attempt_id) == []
+
+
+def test_refund_id_reuse_across_payment_attempts_is_rejected() -> None:
+    """A refund ID already bound to a different attempt is not an idempotent replay."""
+    from dataclasses import replace
+
+    from agentpay.adapters.in_memory.payment_repository import InMemoryRefundRepository
+    from agentpay.domain.payments import Refund
+
+    app, client, seeded = _seed_test_env("tenant_01")
+    refund_repo = InMemoryRefundRepository()
+    app.refund_repo = refund_repo
+    app.reconciler._refund_repo = refund_repo
+    attempt_repo = seeded["payment_repo"]
+    original = replace(
+        seeded["attempt"],
+        attempt_id="att_refund_owner",
+        amount=Money(10000, "USD"),
+        status=PaymentStatus.CAPTURED,
+        provider="stripe",
+        provider_payment_id="pi_refund_owner",
+    )
+    target = replace(
+        seeded["attempt"],
+        attempt_id="att_refund_target",
+        intent_id="int_refund_target",
+        amount=Money(10000, "USD"),
+        status=PaymentStatus.CAPTURED,
+        provider="stripe",
+        provider_payment_id="pi_refund_target",
+    )
+    attempt_repo.save("tenant_01", original)
+    attempt_repo.save("tenant_01", target)
+    refund_repo.save(
+        "tenant_01",
+        Refund(
+            refund_id="re_used_on_another_attempt",
+            payment_attempt_id=original.attempt_id,
+            tenant_id="tenant_01",
+            amount=Money(2000, "USD"),
+            reason="prior refund",
+        ),
+    )
+    assert app.provider_mapping_repo is not None
+    app.provider_mapping_repo.save(
+        ProviderTransactionMapping(
+            mapping_id="map_stripe_refund_target",
+            tenant_id="tenant_01",
+            attempt_id=target.attempt_id,
+            provider="stripe",
+            provider_payment_id="pi_refund_target",
+        )
+    )
+
+    response = client.post_stripe_webhook(
+        {
+            "id": "evt_stripe_reused_refund_id",
+            "type": "charge.refunded",
+            "refund_id": "re_used_on_another_attempt",
+            "data": {
+                "object": {
+                    "id": "ch_refund_target",
+                    "payment_intent": "pi_refund_target",
+                    "amount": 10000,
+                    "amount_refunded": 4000,
+                    "currency": "usd",
+                }
+            },
+        }
+    )
+
+    assert response.status_code == 400
+    assert response.body["error"]["code"] == "INVALID_PAYMENT"
+    stored_target = attempt_repo.get("tenant_01", target.attempt_id)
+    assert stored_target is not None and stored_target.status is PaymentStatus.CAPTURED
+    assert refund_repo.list_for_payment_attempt("tenant_01", original.attempt_id) == [
+        refund_repo.get("tenant_01", "re_used_on_another_attempt")
+    ]
+    assert refund_repo.list_for_payment_attempt("tenant_01", target.attempt_id) == []
+
+
+def test_razorpay_partial_refund_uses_refund_amount_and_provider_refund_id() -> None:
+    """A payment entity must not override the partial amount or ID of its refund entity."""
+    from dataclasses import replace
+
+    from agentpay.adapters.in_memory.payment_repository import InMemoryRefundRepository
+
+    app, client, seeded = _seed_test_env("tenant_01")
+    refund_repo = InMemoryRefundRepository()
+    app.refund_repo = refund_repo
+    app.reconciler._refund_repo = refund_repo
+    attempt_repo = seeded["payment_repo"]
+    captured = replace(
+        seeded["attempt"],
+        amount=Money(10000, "INR"),
+        status=PaymentStatus.CAPTURED,
+        provider="razorpay",
+        provider_payment_id="pay_partial_refund",
+    )
+    attempt_repo.save("tenant_01", captured)
+    assert app.provider_mapping_repo is not None
+    app.provider_mapping_repo.save(
+        ProviderTransactionMapping(
+            mapping_id="map_razorpay_partial_refund",
+            tenant_id="tenant_01",
+            attempt_id=captured.attempt_id,
+            provider="razorpay",
+            provider_payment_id="pay_partial_refund",
+        )
+    )
+
+    response = client.post_razorpay_webhook(
+        {
+            "event": "refund.processed",
+            "created_at": int(time.time()),
+            "payload": {
+                "refund": {
+                    "entity": {
+                        "id": "rfnd_partial_01",
+                        "payment_id": "pay_partial_refund",
+                        "amount": 2500,
+                        "currency": "INR",
+                    }
+                },
+                "payment": {
+                    "entity": {
+                        "id": "pay_partial_refund",
+                        "amount": 10000,
+                        "currency": "INR",
+                    }
+                },
+            },
+        }
+    )
+
+    assert response.status_code == 200
+    stored_attempt = attempt_repo.get("tenant_01", captured.attempt_id)
+    assert stored_attempt is not None
+    assert stored_attempt.status is PaymentStatus.PARTIALLY_REFUNDED
+    recorded = refund_repo.list_for_payment_attempt("tenant_01", captured.attempt_id)
+    assert len(recorded) == 1
+    assert recorded[0].refund_id == "rfnd_partial_01"
+    assert recorded[0].amount == Money(2500, "INR")
+
+
+def test_missing_refund_amount_after_partial_refund_fails_closed() -> None:
+    """An amount-less event cannot safely add a full-payment refund after a partial refund."""
+    from dataclasses import replace
+
+    from agentpay.adapters.in_memory.payment_repository import InMemoryRefundRepository
+    from agentpay.domain.payments import Refund
+
+    app, _, seeded = _seed_test_env("tenant_01")
+    refund_repo = InMemoryRefundRepository()
+    app.refund_repo = refund_repo
+    app.reconciler._refund_repo = refund_repo
+    attempt_repo = seeded["payment_repo"]
+    partial = replace(
+        seeded["attempt"],
+        amount=Money(10000, "USD"),
+        status=PaymentStatus.PARTIALLY_REFUNDED,
+        provider="mock",
+        provider_payment_id="pay_partial_then_missing",
+    )
+    attempt_repo.save("tenant_01", partial)
+    refund_repo.save(
+        "tenant_01",
+        Refund(
+            refund_id="ref_prior_partial",
+            payment_attempt_id=partial.attempt_id,
+            tenant_id="tenant_01",
+            amount=Money(2000, "USD"),
+            reason="prior partial refund",
+        ),
+    )
+
+    with pytest.raises(InvalidPaymentError, match="amount is missing after an earlier partial"):
+        app.reconciler.reconcile_webhook_event(
+            tenant_id="tenant_01",
+            event_type="payment.refunded",
+            payload={"provider": "mock", "attempt_id": partial.attempt_id},
+        )
+
+    stored_attempt = attempt_repo.get("tenant_01", partial.attempt_id)
+    assert stored_attempt is not None
+    assert stored_attempt.status is PaymentStatus.PARTIALLY_REFUNDED
+    assert [
+        refund.amount.minor_units
+        for refund in refund_repo.list_for_payment_attempt("tenant_01", partial.attempt_id)
+    ] == [2000]
+
+
+def test_partial_refund_without_refund_history_repository_fails_closed() -> None:
+    """Without durable refund history, aggregate partial-refund limits cannot be enforced."""
+    from dataclasses import replace
+
+    app, _, seeded = _seed_test_env("tenant_01")
+    app.refund_repo = None
+    app.reconciler._refund_repo = None
+    attempt_repo = seeded["payment_repo"]
+    captured = replace(
+        seeded["attempt"],
+        amount=Money(10000, "USD"),
+        status=PaymentStatus.CAPTURED,
+        provider="mock",
+        provider_payment_id="pay_no_refund_history",
+    )
+    attempt_repo.save("tenant_01", captured)
+
+    with pytest.raises(InvalidPaymentError, match="requires refund history"):
+        app.reconciler.reconcile_webhook_event(
+            tenant_id="tenant_01",
+            event_type="payment.refunded",
+            payload={
+                "provider": "mock",
+                "attempt_id": captured.attempt_id,
+                "amount_minor": 2000,
+                "currency": "USD",
+            },
+        )
+
+    stored_attempt = attempt_repo.get("tenant_01", captured.attempt_id)
+    assert stored_attempt is not None and stored_attempt.status is PaymentStatus.CAPTURED
+
+
+def test_webhook_finalization_failure_marks_in_memory_event_retryable() -> None:
+    """A nontransactional adapter can retry safely after transient event finalization failure."""
+    from agentpay.adapters.in_memory.payment_repository import (
+        InMemoryProviderWebhookEventRepository,
+    )
+    from agentpay.domain.payments import WebhookEventStatus
+
+    class FailFinalizeOnce(InMemoryProviderWebhookEventRepository):
+        def __init__(self) -> None:
+            super().__init__()
+            self.fail_finalize_once = True
+
+        def finalize_reconciliation(
+            self,
+            event_pk: str,
+            attempt_count: int,
+            payload_hash: str | None,
+            entity_reference: str | None,
+            quarantine_reason: str | None = None,
+        ) -> bool:
+            if self.fail_finalize_once:
+                self.fail_finalize_once = False
+                raise RuntimeError("simulated event finalization failure")
+            return super().finalize_reconciliation(
+                event_pk,
+                attempt_count,
+                payload_hash,
+                entity_reference,
+                quarantine_reason,
+            )
+
+    app, client, seeded = _seed_test_env("tenant_01")
+    event_repo = FailFinalizeOnce()
+    app.webhook_event_repo = event_repo
+    app.webhook_ingestion_service.webhook_event_repo = event_repo
+    app.reconciler._webhook_event_repo = event_repo
+    payload = {
+        "event_id": "evt_finalization_retry",
+        "event_type": "payment.captured",
+        "attempt_id": "att_test_01",
+        "amount_minor": 129900,
+        "currency": "INR",
+    }
+
+    first = client.post_webhook("payment.captured", payload)
+    stored_attempt = seeded["payment_repo"].get("tenant_01", "att_test_01")
+    failed_event = event_repo.find_by_provider_event("generic", "evt_finalization_retry")
+
+    assert first.status_code == 500
+    assert stored_attempt is not None and stored_attempt.status is PaymentStatus.CAPTURED
+    assert failed_event is not None and failed_event.status is WebhookEventStatus.FAILED
+    assert failed_event.last_error_code == "RECONCILIATION_FAILED"
+
+    retry = client.post_webhook("payment.captured", payload)
+    processed_event = event_repo.find_by_provider_event("generic", "evt_finalization_retry")
+    assert retry.status_code == 200
+    assert processed_event is not None
+    assert processed_event.status is WebhookEventStatus.PROCESSED
+    assert processed_event.attempt_count == 2
+    final_attempt = seeded["payment_repo"].get("tenant_01", "att_test_01")
+    assert final_attempt is not None and final_attempt.status is PaymentStatus.CAPTURED
+
+
+def test_sql_webhook_crash_rolls_back_settlement_and_redelivery_recovers(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A crash after staged finalization rolls back effects and redelivery recovers."""
+    from sqlalchemy import select
+    from sqlalchemy.orm import Session
+
+    from agentpay.infrastructure.database.models.provider_webhook_event import (
+        ProviderWebhookEventModel,
+    )
+
+    db_url = f"sqlite:///{tmp_path / 'f79_webhook_crash.db'}"
+    app = create_app(database_url=db_url, seed_demo_data=True, tenant_id="tenant_01")
+    attempt = PaymentAttempt(
+        attempt_id="att_f79_crash",
+        intent_id="intent_f79_crash",
+        tenant_id="tenant_01",
+        amount=Money(129900, "INR"),
+        status=PaymentStatus.CREATED,
+        idempotency_key="idem_f79_crash",
+        provider="mock",
+    )
+    assert app.orchestrator._payment_repo is not None
+    app.orchestrator._payment_repo.save("tenant_01", attempt)
+    assert app.orchestrator._order_repo is not None
+    app.orchestrator._order_repo.save(
+        "tenant_01",
+        Order(
+            order_id="ord_f79_crash",
+            tenant_id="tenant_01",
+            merchant_id="merch_01",
+            buyer_id="user_01",
+            agent_id="agent_01",
+            variant_id="var_01",
+            quantity=1,
+            total_amount=attempt.amount,
+            status=OrderStatus.PENDING_PAYMENT,
+            payment_attempt_id=attempt.attempt_id,
+        ),
+    )
+    assert app.provider_mapping_repo is not None
+    app.provider_mapping_repo.save(
+        ProviderTransactionMapping(
+            mapping_id="map_f79_crash",
+            tenant_id="tenant_01",
+            attempt_id=attempt.attempt_id,
+            provider="mock",
+            provider_payment_id=attempt.attempt_id,
+        )
+    )
+    payload = {
+        "event_id": "evt_f79_crash",
+        "event_type": "payment.captured",
+        "provider": "mock",
+        "attempt_id": attempt.attempt_id,
+        "amount": {"minor_units": attempt.amount.minor_units, "currency": "INR"},
+    }
+
+    original_commit = Session.commit
+    staged_event_statuses: list[str] = []
+
+    def terminate_after_event_finalization(session: Session) -> None:
+        if type(session).__name__ == "_SettlementSession":
+            staged_event_statuses.extend(
+                row.status for row in session.scalars(select(ProviderWebhookEventModel)).all()
+            )
+            raise SystemExit("simulated process termination before settlement commit")
+        original_commit(session)
+
+    monkeypatch.setattr(Session, "commit", terminate_after_event_finalization)
+    with pytest.raises(SystemExit, match="before settlement commit"):
+        ApiTestClient(app).post_webhook("payment.captured", payload)
+
+    claimed = app.webhook_event_repo.find_by_provider_event("mock", "evt_f79_crash")
+    uncommitted_attempt = app.orchestrator._payment_repo.get("tenant_01", attempt.attempt_id)
+    assert claimed is not None and claimed.status is WebhookEventStatus.PROCESSING
+    assert uncommitted_attempt is not None and uncommitted_attempt.status is PaymentStatus.CREATED
+    assert "PROCESSED" in staged_event_statuses
+
+    monkeypatch.undo()
+    restarted = create_app(database_url=db_url, seed_demo_data=False, tenant_id="tenant_01")
+    retry = ApiTestClient(restarted).post_webhook("payment.captured", payload)
+
+    assert retry.status_code == 200
+    assert retry.body["payment_status"] == PaymentStatus.CAPTURED.value
+    assert restarted.orchestrator._payment_repo is not None
+    assert restarted.orchestrator._order_repo is not None
+    settled = restarted.orchestrator._payment_repo.get("tenant_01", attempt.attempt_id)
+    order = restarted.orchestrator._order_repo.get("tenant_01", "ord_f79_crash")
+    event = restarted.webhook_event_repo.find_by_provider_event("mock", "evt_f79_crash")
+    assert settled is not None and settled.status is PaymentStatus.CAPTURED
+    assert order is not None and order.status is OrderStatus.CONFIRMED
+    assert event is not None and event.status is WebhookEventStatus.PROCESSED
+    assert restarted.reconciler._audit_ledger is not None
+    capture_events = [
+        record
+        for record in restarted.reconciler._audit_ledger.get_events("tenant_01")
+        if record.event_type is AuditEventType.PAYMENT_CAPTURED
+        and record.data.get("attempt_id") == attempt.attempt_id
+    ]
+    assert len(capture_events) == 1
+
+    duplicate = ApiTestClient(restarted).post_webhook("payment.captured", payload)
+    assert duplicate.status_code == 200
+    assert duplicate.body["status"] == "DUPLICATE"
 
 
 def test_ap002_stripe_webhook_invalid_signature_returns_401() -> None:
@@ -1853,8 +2777,8 @@ def test_ap003_durable_deduplication_restart_resilience_sqlite(tmp_path: Path) -
 def test_ap003_durable_deduplication_concurrent_race_sqlite(tmp_path: Path) -> None:
     """Stress test multithreaded concurrent deliveries of same webhook against SQLite (§61, AP-003).
 
-    10 concurrent threads deliver the exact same event. Exactly 1 must receive 200 PROCESSED,
-    and 9 must receive 409 WEBHOOK_REPLAY_DETECTED.
+    10 concurrent threads deliver the exact same event. Exactly 1 processes settlement and the
+    others observe the committed terminal event as DUPLICATE.
     """
     db_file = tmp_path / "webhook_concurrency_race.db"
     db_url = f"sqlite:///{db_file}"
@@ -1905,25 +2829,29 @@ def test_ap003_durable_deduplication_concurrent_race_sqlite(tmp_path: Path) -> N
         "amount": {"minor_units": 129900, "currency": "INR"},
     }
 
-    results: list[int] = []
+    results: list[tuple[int, str | None]] = []
 
-    def _worker() -> int:
+    def _worker() -> tuple[int, str | None]:
         client = ApiTestClient(app)
         resp = client.post_webhook("payment.captured", payload)
-        return resp.status_code
+        return resp.status_code, str(resp.body.get("status"))
 
     with concurrent.futures.ThreadPoolExecutor(max_workers=10) as executor:
         futures = [executor.submit(_worker) for _ in range(10)]
         for fut in concurrent.futures.as_completed(futures):
             results.append(fut.result())
 
-    assert results.count(200) >= 1
-    assert results.count(200) + results.count(409) == 10
+    assert len(results) == 10
+    assert {status_code for status_code, _ in results} == {200}
+    assert [status for _, status in results].count("PROCESSED") == 1
+    assert [status for _, status in results].count("DUPLICATE") == 9
 
     # Verify attempt state is CAPTURED
     att = app.orchestrator._payment_repo.get("tenant_01", "att_race_sql_01")
     assert att is not None
     assert att.status == PaymentStatus.CAPTURED
+    settled_order = app.orchestrator._order_repo.get("tenant_01", "ord_race_sql_01")
+    assert settled_order is not None and settled_order.status is OrderStatus.CONFIRMED
 
 
 def test_ap003_duplicate_failure_inventory_safety(tmp_path: Path) -> None:

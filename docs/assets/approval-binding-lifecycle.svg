@@ -70,7 +70,7 @@
   <!-- Title & Header -->
   <g transform="translate(40, 42)">
     <text font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif" font-size="20" font-weight="700" fill="#F8FAFC">
-      Exact 9-Field Cryptographic Human Approval Binding
+      Exact Nine-Field Server-Side Approval Binding
     </text>
     <text y="22" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif" font-size="12" font-weight="500" fill="#94A3B8">
       ADR-0007 / AGENTS.md §20: Atomically Bound Parameters &amp; Fail-Closed Replay Prevention

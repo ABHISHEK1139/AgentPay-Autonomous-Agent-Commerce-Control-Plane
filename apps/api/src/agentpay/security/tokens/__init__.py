@@ -10,6 +10,7 @@ from agentpay.security.tokens.dpop import (
     SqlAlchemyDpopReplayRepository,
     compute_ath,
     compute_jwk_thumbprint,
+    normalize_dpop_htu,
     normalize_dpop_url,
 )
 from agentpay.security.tokens.jwks_cache import (
@@ -31,5 +32,6 @@ __all__ = [
     "SqlAlchemyDpopReplayRepository",
     "compute_ath",
     "compute_jwk_thumbprint",
+    "normalize_dpop_htu",
     "normalize_dpop_url",
 ]

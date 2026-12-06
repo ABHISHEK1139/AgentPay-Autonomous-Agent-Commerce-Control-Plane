@@ -4,7 +4,9 @@ import { EmergencyControlAction } from "../../types/emergency";
 import { EmergencyControlsModal } from "./EmergencyControlsModal";
 
 interface KillSwitchButtonProps {
-  isPaused: boolean;
+  isPaused: boolean | null;
+  disabled?: boolean;
+  isDemoMode?: boolean;
   onPause: (
     action: EmergencyControlAction,
     operatorId: string,
@@ -15,6 +17,8 @@ interface KillSwitchButtonProps {
 
 export const KillSwitchButton: React.FC<KillSwitchButtonProps> = ({
   isPaused,
+  disabled,
+  isDemoMode = true,
   onPause,
   onResume,
 }) => {
@@ -27,6 +31,7 @@ export const KillSwitchButton: React.FC<KillSwitchButtonProps> = ({
         size="sm"
         className="font-bold text-[11px] tracking-wide uppercase bg-amber-500 hover:bg-amber-600 border border-amber-600 shadow-md"
         onClick={onResume}
+        disabled={disabled}
         aria-pressed="true"
         aria-label="Emergency pause active: Resume all transactions"
       >
@@ -42,7 +47,8 @@ export const KillSwitchButton: React.FC<KillSwitchButtonProps> = ({
         size="sm"
         className="font-bold text-[11px] tracking-wide uppercase shadow-md shadow-rose-950/30 border border-rose-400/70 hover:bg-rose-500"
         onClick={() => setModalOpen(true)}
-        aria-pressed="false"
+        disabled={disabled}
+        aria-pressed={isPaused === null ? undefined : false}
         aria-haspopup="dialog"
         aria-label="Trigger emergency kill switch: pause all agent transactions per section 21 and 67"
       >
@@ -52,6 +58,7 @@ export const KillSwitchButton: React.FC<KillSwitchButtonProps> = ({
 
       <EmergencyControlsModal
         isOpen={modalOpen}
+        isDemoMode={isDemoMode}
         onClose={() => setModalOpen(false)}
         onConfirm={onPause}
       />

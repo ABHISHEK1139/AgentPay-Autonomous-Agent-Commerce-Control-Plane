@@ -368,6 +368,7 @@ class LiveApiTester:
                     "action_id": act_id_high,
                     "principal_id": "user_01",
                     "agent_id": "agent_01",
+                    "resource_type": "product_variant",
                     "resource_id": "prod_02",
                     "variant_id": "var_02",
                     "amount_minor": 500000,
@@ -376,6 +377,7 @@ class LiveApiTester:
                 },
             )
             approved_order_id = b.get("order_id")
+            approved_payment_id = b.get("payment_id")
             self.assert_test(
                 "17. Execute Approved Purchase",
                 st == 200 and b.get("status") == "COMPLETED" and approved_order_id is not None,
@@ -384,7 +386,7 @@ class LiveApiTester:
                 b,
             )
 
-            # 18. Attempt reusing already consumed approval (must be rejected with 409)
+            # 18. ADR-0033: identical retry replays one result; a new key cannot reuse approval.
             st, b, _, el = self._request(
                 "POST",
                 f"/api/v1/approvals/{approval_id}/execute",
@@ -396,6 +398,7 @@ class LiveApiTester:
                     "action_id": act_id_high,
                     "principal_id": "user_01",
                     "agent_id": "agent_01",
+                    "resource_type": "product_variant",
                     "resource_id": "prod_02",
                     "variant_id": "var_02",
                     "amount_minor": 500000,
@@ -403,9 +406,39 @@ class LiveApiTester:
                     "quantity": 1,
                 },
             )
+            replay_matches = (
+                st == 200
+                and b.get("status") == "COMPLETED"
+                and approved_order_id is not None
+                and approved_payment_id is not None
+                and b.get("order_id") == approved_order_id
+                and b.get("payment_id") == approved_payment_id
+            )
+            new_key_status, new_key_body, _, _ = self._request(
+                "POST",
+                f"/api/v1/approvals/{approval_id}/execute",
+                headers={
+                    "Authorization": f"Bearer {self.admin_token}",
+                    "X-Tenant-ID": self.tenant_id,
+                },
+                data={
+                    "action_id": act_id_high,
+                    "principal_id": "user_01",
+                    "agent_id": "agent_01",
+                    "resource_type": "product_variant",
+                    "resource_id": "prod_02",
+                    "variant_id": "var_02",
+                    "amount_minor": 500000,
+                    "currency": "INR",
+                    "quantity": 1,
+                    "idempotency_key": f"different_{act_id_high}",
+                },
+            )
             self.assert_test(
                 "18. Anti-Double-Spend Single Use",
-                st == 409 and b.get("error", {}).get("code") == "APPROVAL_ALREADY_CONSUMED",
+                replay_matches
+                and new_key_status == 409
+                and new_key_body.get("error", {}).get("code") == "APPROVAL_ALREADY_CONSUMED",
                 f"({el:.1f}ms)",
                 st,
                 b,

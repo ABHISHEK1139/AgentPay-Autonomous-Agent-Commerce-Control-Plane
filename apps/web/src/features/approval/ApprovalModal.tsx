@@ -1,6 +1,7 @@
 import React, { useEffect, useState } from "react";
 import { Button } from "../../components/ui/Button";
 import { Modal } from "../../components/ui/Modal";
+import { hasApprovalExecutionBinding } from "../../services/api";
 import { ApprovalItem } from "../../types/approval";
 import { ApprovalContextView } from "./ApprovalContextView";
 
@@ -100,7 +101,9 @@ export const ApprovalModal: React.FC<ApprovalModalProps> = ({
 
           <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-3 mt-4 pt-3 border-t border-slate-200">
             <div className="text-[11px] text-slate-500 font-mono leading-relaxed">
-              Binding locked to Action {item.actionId} v{item.actionVersion}. Re-use strictly prevented.
+              {hasApprovalExecutionBinding(item)
+                ? `Binding for Action ${item.actionId} v${item.actionVersion}. The server verifies binding and single use.`
+                : "Execution binding Unknown. Refresh the approval before authorizing execution."}
             </div>
 
             <div className="flex items-center gap-2">
@@ -119,7 +122,7 @@ export const ApprovalModal: React.FC<ApprovalModalProps> = ({
                 variant="primary"
                 size="sm"
                 onClick={handleApprove}
-                disabled={isSubmitting || item.status !== "PENDING"}
+                disabled={isSubmitting || item.status !== "PENDING" || !hasApprovalExecutionBinding(item)}
               >
                 {isSubmitting ? "Authorizing…" : "Sign & Authorize Execution"}
               </Button>

@@ -336,7 +336,12 @@ def test_razorpay_sandbox_credential_fail_fast() -> None:
 
 
 def test_razorpay_sandbox_order_creation_with_mock_transport() -> None:
-    """RazorpaySandboxProvider creates order via mock transport and verifies auth headers (§39, AP-004)."""
+    """RazorpaySandboxProvider creates order via mock transport and verifies auth headers (§39, AP-004).
+
+    Regression F-39: a Razorpay order status of ``created`` is not a payment
+    authorisation or capture. The previous AUTHORIZED assertion encoded the
+    defect; this assertion now preserves the provider's actual evidence.
+    """
     recorded_requests: list[Any] = []
 
     def mock_transport(req: Any) -> tuple[int, bytes, dict[str, str]]:
@@ -351,6 +356,7 @@ def test_razorpay_sandbox_order_creation_with_mock_transport() -> None:
             "notes": {
                 "tenant_id": "tenant_01",
                 "intent_id": "intent_01",
+                "idempotency_key": "idem_sandbox_01",
             },
         }
         return 201, json.dumps(resp_data).encode("utf-8"), {"Content-Type": "application/json"}
@@ -372,13 +378,57 @@ def test_razorpay_sandbox_order_creation_with_mock_transport() -> None:
 
     assert attempt.provider == "razorpay"
     assert attempt.provider_payment_id == "order_EKwxwAgItmmXdp"
-    assert attempt.status == PaymentStatus.AUTHORIZED
+    assert attempt.status == PaymentStatus.CREATED
     assert len(recorded_requests) == 1
 
     req = recorded_requests[0]
     auth_header = req.headers.get("Authorization")
     assert auth_header is not None
     assert auth_header.startswith("Basic ")
+
+
+@pytest.mark.parametrize("auto_capture", [False, True])
+@pytest.mark.parametrize(
+    ("provider_status", "expected_status"),
+    [
+        ("created", PaymentStatus.CREATED),
+        ("attempted", PaymentStatus.PENDING),
+        ("unrecognised", PaymentStatus.UNKNOWN),
+    ],
+)
+def test_razorpay_sandbox_order_status_never_invents_payment_success(
+    provider_status: str,
+    expected_status: PaymentStatus,
+    auto_capture: bool,
+) -> None:
+    """F-39: only provider-confirmed captured/paid status may become CAPTURED."""
+
+    def transport(req: Any) -> tuple[int, bytes, dict[str, str]]:
+        payload = json.loads(req.data.decode("utf-8"))
+        return (
+            201,
+            json.dumps(
+                {
+                    "id": "order_status_truth",
+                    "status": provider_status,
+                    "amount": 50000,
+                    "currency": "INR",
+                    "notes": payload["notes"],
+                }
+            ).encode("utf-8"),
+            {},
+        )
+
+    provider = RazorpaySandboxProvider(
+        key_id="rzp_test_real12345",
+        key_secret="sec_real_secret_123456",
+        transport=transport,
+        auto_capture=auto_capture,
+    )
+    attempt = provider.create_payment(
+        "tenant_01", "intent_status_truth", Money(50000, "INR"), "idem_status_truth"
+    )
+    assert attempt.status is expected_status
 
 
 def test_razorpay_sandbox_timeout_maps_to_unknown() -> None:
@@ -476,7 +526,10 @@ def test_razorpay_sandbox_webhook_signature_and_parsing() -> None:
 def test_razorpay_sandbox_capture_and_refund() -> None:
     """RazorpaySandboxProvider capture and refund routes execute correctly (§41, §44, AP-004)."""
 
+    capture_completed = False
+
     def mock_transport(req: Any) -> tuple[int, bytes, dict[str, str]]:
+        nonlocal capture_completed
         if req.get_method() == "GET" and "/payments/" in req.full_url:
             return (
                 200,
@@ -485,23 +538,32 @@ def test_razorpay_sandbox_capture_and_refund() -> None:
                         "id": "pay_sandbox_456",
                         "amount": 10000,
                         "currency": "INR",
-                        "status": "authorized",
+                        "status": "captured" if capture_completed else "authorized",
+                        "notes": {
+                            "tenant_id": "tenant_01",
+                            "intent_id": "intent_sandbox_456",
+                            "idempotency_key": "idem_sandbox_456",
+                        },
                     }
                 ).encode("utf-8"),
                 {},
             )
         if req.get_method() == "POST" and "/capture" in req.full_url:
+            capture_completed = True
             return (
                 200,
                 json.dumps(
                     {
                         "id": "pay_sandbox_456",
+                        "amount": 10000,
+                        "currency": "INR",
                         "status": "captured",
                     }
                 ).encode("utf-8"),
                 {},
             )
         if req.get_method() == "POST" and "/refund" in req.full_url:
+            payload = json.loads(req.data.decode("utf-8"))
             return (
                 200,
                 json.dumps(
@@ -509,6 +571,9 @@ def test_razorpay_sandbox_capture_and_refund() -> None:
                         "id": "rfnd_sandbox_789",
                         "amount": 10000,
                         "currency": "INR",
+                        "payment_id": "pay_sandbox_456",
+                        "status": "processed",
+                        "notes": payload["notes"],
                     }
                 ).encode("utf-8"),
                 {},
@@ -592,12 +657,17 @@ def test_razorpay_sandbox_refund_validation_invariants() -> None:
                         "amount": 10000,
                         "currency": "INR",
                         "status": "captured",
-                        "notes": {"tenant_id": "tenant_01"},
+                        "notes": {
+                            "tenant_id": "tenant_01",
+                            "intent_id": "intent_test_inr",
+                            "idempotency_key": "idem_test_inr",
+                        },
                     }
                 ).encode("utf-8"),
                 {},
             )
         if req.get_method() == "POST" and "/refund" in req.full_url:
+            payload = json.loads(req.data.decode("utf-8"))
             return (
                 200,
                 json.dumps(
@@ -605,6 +675,9 @@ def test_razorpay_sandbox_refund_validation_invariants() -> None:
                         "id": "rfnd_test_ok",
                         "amount": 5000,
                         "currency": "INR",
+                        "payment_id": "pay_test_inr",
+                        "status": "processed",
+                        "notes": payload["notes"],
                     }
                 ).encode("utf-8"),
                 {},

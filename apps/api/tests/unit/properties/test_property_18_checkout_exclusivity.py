@@ -55,6 +55,7 @@ from agentpay.infrastructure.database.repositories.commerce_repository import (
 )
 from agentpay.infrastructure.database.repositories.order_repository import SqlAlchemyOrderRepository
 from agentpay.infrastructure.database.repositories.payment_repository import (
+    SqlAlchemyIdempotencyStore,
     SqlAlchemyPaymentRepository,
 )
 
@@ -221,7 +222,7 @@ def test_property_18_checkout_claims_are_mutually_exclusive(num_contenders: int)
             order_repo=order_repo,
             payment_repo=payment_repo,
             payment_provider=payment_provider,
-            idempotency_store=InMemoryIdempotencyStore(),
+            idempotency_store=SqlAlchemyIdempotencyStore(session_factory),
             audit_ledger=InMemoryAuditLedger(),
             auth_service=auth_service,
         )
@@ -237,7 +238,7 @@ def test_property_18_checkout_claims_are_mutually_exclusive(num_contenders: int)
             order_repo=order_repo,
             payment_repo=payment_repo,
             payment_provider=payment_provider,
-            idempotency_store=InMemoryIdempotencyStore(),
+            idempotency_store=SqlAlchemyIdempotencyStore(session_factory),
             audit_ledger=InMemoryAuditLedger(),
             auth_service=auth_service,
         )

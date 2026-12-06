@@ -5,6 +5,7 @@ import { EmergencyControlAction } from "../../types/emergency";
 
 interface EmergencyControlsModalProps {
   isOpen: boolean;
+  isDemoMode?: boolean;
   onClose: () => void;
   onConfirm: (
     action: EmergencyControlAction,
@@ -15,6 +16,7 @@ interface EmergencyControlsModalProps {
 
 export const EmergencyControlsModal: React.FC<EmergencyControlsModalProps> = ({
   isOpen,
+  isDemoMode = true,
   onClose,
   onConfirm,
 }) => {
@@ -72,14 +74,14 @@ export const EmergencyControlsModal: React.FC<EmergencyControlsModalProps> = ({
             <div className="ml-3">
               <div className="font-bold text-slate-900">PAUSE ALL AUTONOMOUS TRANSACTIONS</div>
               <div className="text-slate-600 text-[11px] mt-0.5 leading-relaxed">
-                Global fail-closed pause. Tenant-specific, agent-specific, and credential-revocation controls are not exposed by this build.
+                {isDemoMode ? "Global fail-closed pause in this demo workspace." : "The server applies the scope permitted by your credential and confirms the resulting pause state."} Tenant-specific, agent-specific, and credential-revocation selectors are not exposed by this build.
               </div>
             </div>
           </label>
         </fieldset>
 
         <div className="grid grid-cols-1 gap-4">
-          <div>
+          {isDemoMode && <div>
             <label
               htmlFor="emergency-operator-id"
               className="block text-xs font-semibold text-slate-700 uppercase tracking-wide mb-1.5"
@@ -97,7 +99,8 @@ export const EmergencyControlsModal: React.FC<EmergencyControlsModalProps> = ({
               value={operatorId}
               onChange={(e) => setOperatorId(e.target.value)}
             />
-          </div>
+          </div>}
+          {!isDemoMode && <p className="text-xs text-slate-600">The server identifies the operator from the authenticated credential.</p>}
 
           <div>
             <label

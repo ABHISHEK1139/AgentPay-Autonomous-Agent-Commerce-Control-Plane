@@ -2,8 +2,11 @@
 
 from __future__ import annotations
 
+from dataclasses import replace
+from datetime import UTC, datetime, timedelta
 from typing import Any
 
+import pytest
 from test_purchase_flow import setup_orchestrator
 
 from agentpay.api.app import AgentPayApiApp, ApiTestClient
@@ -150,6 +153,7 @@ def test_emergency_kill_switch_lifecycle() -> None:
         "resource_id": "prod_01",
         "variant_id": "var_01",
         "amount_minor": 129900,
+        "currency": "INR",
     }
     status_code, body = client.post("/api/v1/actions", json_body=payload, headers=headers)
     assert status_code == 503
@@ -242,6 +246,7 @@ def test_approval_flow_via_http() -> None:
     assert detail["status"] == "APPROVED"
     assert detail["amount_minor"] == 800000
     assert detail["currency"] == "INR"
+    assert detail["intent_purpose"] == "expensive purchase"
     assert detail["approver_id"] == "usr_test_admin"
 
     # 4. Cross-principal execution attempt is rejected (§20)
@@ -275,6 +280,143 @@ def test_approval_flow_via_http() -> None:
     )
     assert status_code == 200
     assert exec_resp["status"] == "COMPLETED"
+
+
+def test_api_expired_approval_decisions_and_execution_return_409() -> None:
+    orch, *_, variant_repo, inv_repo, _, _, approval_repo = setup_orchestrator()
+    app = AgentPayApiApp(orchestrator=orch)
+    client = ApiTestClient(app).as_admin()
+    headers = {"x-tenant-id": "tenant_01"}
+
+    from agentpay.domain.commerce import Inventory, ProductVariant
+    from agentpay.domain.money import Money
+
+    variant_repo.save(
+        "tenant_01",
+        ProductVariant(
+            variant_id="var_expiry",
+            product_id="prod_01",
+            sku="SKU-EXPIRY",
+            name="Expiry Server",
+            price=Money(800000, "INR"),
+        ),
+    )
+    inv_repo.save(
+        "tenant_01",
+        Inventory(variant_id="var_expiry", tenant_id="tenant_01", available=5, reserved=0),
+    )
+
+    payload = {
+        "principal_id": "user_01",
+        "agent_id": "agent_01",
+        "resource_id": "prod_01",
+        "variant_id": "var_expiry",
+        "amount_minor": 800000,
+        "currency": "INR",
+        "intent_purpose": "expiry test",
+    }
+    status, body = client.post(
+        "/api/v1/actions", json_body={**payload, "action_id": "act_expiry_1"}, headers=headers
+    )
+    assert status == 200
+    approval_id = body["approval_id"]
+    approval = approval_repo.get("tenant_01", approval_id)
+    assert approval is not None
+    approval_repo.save(
+        "tenant_01",
+        replace(approval, expires_at=datetime.now(UTC) - timedelta(seconds=1)),
+    )
+    status, body = client.post(
+        f"/api/v1/approvals/{approval_id}/approve",
+        json_body={"approver_id": "usr_test_admin"},
+        headers=headers,
+    )
+    assert status == 409
+    assert body["error"]["code"] == "APPROVAL_EXPIRED"
+
+
+def test_expired_approval_submitted_to_actions_returns_409() -> None:
+    """Approved purchases submitted through /actions preserve the expiry status contract."""
+    orch, *_, variant_repo, inv_repo, _, _, approval_repo = setup_orchestrator()
+    app = AgentPayApiApp(orchestrator=orch)
+    client = ApiTestClient(app).as_admin()
+    headers = {"x-tenant-id": "tenant_01"}
+
+    from agentpay.domain.commerce import Inventory, ProductVariant
+    from agentpay.domain.money import Money
+
+    variant_repo.save(
+        "tenant_01",
+        ProductVariant(
+            "var_expiry_action", "prod_01", "SKU-EXP-ACTION", "Expiry", Money(800000, "INR")
+        ),
+    )
+    inv_repo.save("tenant_01", Inventory("var_expiry_action", "tenant_01", available=5, reserved=0))
+    payload = {
+        "action_id": "act_expiry_action_route",
+        "principal_id": "user_01",
+        "agent_id": "agent_01",
+        "resource_id": "prod_01",
+        "variant_id": "var_expiry_action",
+        "amount_minor": 800000,
+        "currency": "INR",
+        "intent_purpose": "expiry action route",
+    }
+    status, body = client.post("/api/v1/actions", json_body=payload, headers=headers)
+    assert status == 200 and body["status"] == "AWAITING_APPROVAL"
+    approval_id = body["approval_id"]
+    status, _ = client.post(
+        f"/api/v1/approvals/{approval_id}/approve",
+        json_body={"approver_id": "usr_test_admin"},
+        headers=headers,
+    )
+    assert status == 200
+    approval = approval_repo.get("tenant_01", approval_id)
+    assert approval is not None
+    approval_repo.save(
+        "tenant_01",
+        replace(approval, execution_expires_at=datetime.now(UTC) - timedelta(seconds=1)),
+    )
+
+    status, body = client.post(
+        "/api/v1/actions",
+        json_body={**payload, "approval_id": approval_id},
+        headers=headers,
+    )
+
+    assert status == 409
+    assert body["error"]["code"] == "APPROVAL_EXPIRED"
+    inventory = inv_repo.get("tenant_01", "var_expiry_action")
+    assert inventory is not None and inventory.reserved == 0
+    from agentpay.adapters.mock.mock_payment_provider import MockPaymentProvider
+
+    assert isinstance(orch._payment_provider, MockPaymentProvider)
+    assert orch._payment_provider._attempts == {}
+
+    status, body = client.post(
+        "/api/v1/actions", json_body={**payload, "action_id": "act_expiry_2"}, headers=headers
+    )
+    assert status == 200
+    approval_id = body["approval_id"]
+    status, _ = client.post(
+        f"/api/v1/approvals/{approval_id}/approve",
+        json_body={"approver_id": "usr_test_admin"},
+        headers=headers,
+    )
+    assert status == 200
+    approval = approval_repo.get("tenant_01", approval_id)
+    assert approval is not None
+    approval_repo.save(
+        "tenant_01",
+        replace(approval, execution_expires_at=datetime.now(UTC) - timedelta(seconds=1)),
+    )
+    status, body = client.post(
+        f"/api/v1/approvals/{approval_id}/execute",
+        json_body={**payload, "action_id": "act_expiry_2"},
+        headers=headers,
+    )
+    assert status == 409
+    assert body["error"]["code"] == "APPROVAL_EXPIRED"
 
 
 def test_emergency_endpoints_accessible_without_tenant_header() -> None:
@@ -533,14 +675,20 @@ def test_b_api_02_execute_approved_purchase_via_api() -> None:
     assert body["order_id"] is not None
     assert body["payment_id"] is not None
 
-    # 4. Attempting to execute the already consumed approval returns 409
+    # 4. An exact retry replays the completed result without creating a second payment.
     status, body = client.post(
         f"/api/v1/approvals/{approval_id}/execute",
         json_body=exec_payload,
         headers=headers,
     )
-    assert status == 409
-    assert body["error"]["code"] == "APPROVAL_ALREADY_CONSUMED"
+    assert status == 200
+    assert body["status"] == "COMPLETED"
+    assert body["order_id"] is not None
+    assert body["payment_id"] is not None
+    from agentpay.adapters.mock.mock_payment_provider import MockPaymentProvider
+
+    assert isinstance(orch._payment_provider, MockPaymentProvider)
+    assert len(orch._payment_provider._attempts) == 1
 
     # 5. Also verify execution via POST /api/v1/actions with approval_id parameter
     payload2 = {
@@ -570,6 +718,141 @@ def test_b_api_02_execute_approved_purchase_via_api() -> None:
     assert body["status"] == "COMPLETED"
     assert body["decision"] == "ALLOW"
     assert body["order_id"] is not None
+
+
+def test_approved_action_submission_restores_and_checks_intent_purpose() -> None:
+    orch, *_, variant_repo, inv_repo, _, _, _ = setup_orchestrator()
+    app = AgentPayApiApp(orchestrator=orch)
+    client = ApiTestClient(app).as_admin()
+    headers = {"x-tenant-id": "tenant_01"}
+
+    from agentpay.domain.commerce import Inventory, ProductVariant
+    from agentpay.domain.money import Money
+
+    variant_repo.save(
+        "tenant_01",
+        ProductVariant(
+            variant_id="var_intent_context_api",
+            product_id="prod_01",
+            sku="SKU-INTENT-CONTEXT",
+            name="Intent Context Server",
+            price=Money(800000, "INR"),
+        ),
+    )
+    inv_repo.save(
+        "tenant_01",
+        Inventory(
+            variant_id="var_intent_context_api",
+            tenant_id="tenant_01",
+            available=5,
+            reserved=0,
+        ),
+    )
+    payload = {
+        "action_id": "act_intent_context_api",
+        "principal_id": "user_01",
+        "agent_id": "agent_01",
+        "resource_id": "prod_01",
+        "variant_id": "var_intent_context_api",
+        "amount_minor": 800000,
+        "currency": "INR",
+        "intent_purpose": "Purchase a build server for CI",
+    }
+    status, body = client.post("/api/v1/actions", json_body=payload, headers=headers)
+    assert status == 200
+    assert body["status"] == "AWAITING_APPROVAL"
+    approval_id = body["approval_id"]
+    assert isinstance(approval_id, str)
+
+    status, _ = client.post(
+        f"/api/v1/approvals/{approval_id}/approve",
+        json_body={"approver_id": "usr_test_admin"},
+        headers=headers,
+    )
+    assert status == 200
+
+    execution = {**payload, "approval_id": approval_id}
+    execution.pop("intent_purpose")
+    status, body = client.post("/api/v1/actions", json_body=execution, headers=headers)
+    assert status == 200
+    assert body["status"] == "COMPLETED"
+    assert body["payment_id"] is not None
+
+    conflicting = {**execution, "intent_purpose": "Different purchase intent"}
+    status, body = client.post("/api/v1/actions", json_body=conflicting, headers=headers)
+    assert status == 422
+    assert body["error"]["code"] == "APPROVAL_BINDING_MISMATCH"
+
+    changed_variant = {**execution, "variant_id": "var_01"}
+    status, body = client.post("/api/v1/actions", json_body=changed_variant, headers=headers)
+    assert status == 409
+    assert body["error"]["code"] == "IDEMPOTENCY_CONFLICT"
+
+    changed_quantity = {**execution, "quantity": 2}
+    status, body = client.post("/api/v1/actions", json_body=changed_quantity, headers=headers)
+    assert status == 409
+    assert body["error"]["code"] == "IDEMPOTENCY_CONFLICT"
+
+    from agentpay.adapters.mock.mock_payment_provider import MockPaymentProvider
+
+    assert isinstance(orch._payment_provider, MockPaymentProvider)
+    assert len(orch._payment_provider._attempts) == 1
+
+
+@pytest.mark.parametrize("intent_purpose", ["", "  ", 7, True, [], {}])
+def test_action_rejects_invalid_intent_purpose_without_execution(intent_purpose: Any) -> None:
+    orch, *_ = setup_orchestrator()
+    app = AgentPayApiApp(orchestrator=orch)
+    client = ApiTestClient(app).as_admin()
+    status, body = client.post(
+        "/api/v1/actions",
+        json_body={
+            "action_id": "act_invalid_intent_purpose",
+            "principal_id": "user_01",
+            "agent_id": "agent_01",
+            "resource_id": "prod_01",
+            "variant_id": "var_01",
+            "amount_minor": 129900,
+            "currency": "INR",
+            "intent_purpose": intent_purpose,
+        },
+        headers={"x-tenant-id": "tenant_01"},
+    )
+
+    assert status == 422
+    assert body["error"]["code"] == "INVALID_INTENT_PURPOSE"
+    from agentpay.adapters.mock.mock_payment_provider import MockPaymentProvider
+
+    assert isinstance(orch._payment_provider, MockPaymentProvider)
+    assert orch._payment_provider._attempts == {}
+
+
+@pytest.mark.parametrize("approval_id", ["", "  ", 7, True, [], {}])
+def test_action_rejects_invalid_approval_id_without_execution(approval_id: Any) -> None:
+    orch, *_ = setup_orchestrator()
+    app = AgentPayApiApp(orchestrator=orch)
+    client = ApiTestClient(app).as_admin()
+    status, body = client.post(
+        "/api/v1/actions",
+        json_body={
+            "action_id": "act_invalid_approval_id",
+            "principal_id": "user_01",
+            "agent_id": "agent_01",
+            "resource_id": "prod_01",
+            "variant_id": "var_01",
+            "amount_minor": 129900,
+            "currency": "INR",
+            "approval_id": approval_id,
+        },
+        headers={"x-tenant-id": "tenant_01"},
+    )
+
+    assert status == 422
+    assert body["error"]["code"] == "INVALID_APPROVAL_ID"
+    from agentpay.adapters.mock.mock_payment_provider import MockPaymentProvider
+
+    assert isinstance(orch._payment_provider, MockPaymentProvider)
+    assert orch._payment_provider._attempts == {}
 
 
 def test_api_bug_fixes_and_robustness() -> None:

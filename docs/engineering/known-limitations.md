@@ -6,10 +6,13 @@ Things a future engineer will otherwise discover the hard way.
 
 - **External Services Are Not Required by the Hermetic Test Suite**: The default `uv run pytest`
   suite and `node --test tests/web.test.mjs` run hermetically against thread-safe in-memory
-  repository adapters, in-memory/file-backed SQLite (for SQLAlchemy 2.0 relational repositories,
-  Alembic migrations `0001`–`0009`, and shared-state concurrency tests), and `MockPaymentProvider`.
-  Opt-in live tests (`apps/api/tests/live/` and `AGENTPAY_TEST_POSTGRES_URL` in
-  `test_round_trip_with_data.py`) remain skipped unless explicitly enabled. Postgres and Redis are
+  repository adapters, in-memory/file-backed SQLite (for SQLAlchemy relational repositories,
+  Alembic migrations `0001`–`0016`, and shared-state concurrency tests), and `MockPaymentProvider`.
+  Live provider/model tests (`apps/api/tests/live/`) remain skipped unless explicitly enabled.
+  Refund integration tests use `AGENTPAY_TEST_POSTGRES_URL`; ownership integration tests use
+  `POSTGRES_TEST_URL` or the documented local test database. They skip when
+  unavailable; `AGENTPAY_REQUIRE_POSTGRES_TESTS=1` makes the ownership integration probes fail
+  rather than skip on database setup failure. Postgres and Redis are
   declared in `docker-compose.yml` / `.env.example`; see `docs/engineering/current-state.md` for
   verified local results.
 - **Task Runner Tools**: `make` and `just` are installed via winget but are **not on the default
@@ -33,6 +36,42 @@ Things a future engineer will otherwise discover the hard way.
   atomic DB-level checkout claims (`claim_for_checkout`), `SqlAlchemyRateLimiter`, and DB-backed
   emergency pause with fail-closed shared-store outage handling are implemented and tested under
   concurrent multi-instance contention (`test_property_18_checkout_exclusivity.py`).
+- **Stale Cart Checkout Recovery Boundary (F-65; ADR-0033)**: Both worker runtimes sweep
+  bounded batches of stale execution records. Only durably untouched `CLAIMED` executions can
+  be cancelled and their matching cart claims released. Cart acquisition checks the execution
+  owner atomically with its cart CAS, so a cancelled or retired handler cannot acquire a late
+  `PROCESSING` claim. Legacy claims without durable evidence, partially allocated resources,
+  and `EFFECTS_STARTED`/`DISPATCH_STARTED` executions remain blocked for operator reconciliation.
+  Neither age nor a missing local payment row proves a provider did not receive a request.
+  Guarded SQL acquisition requires cart and execution factories on the identical Engine and a
+  verified real SQLite/PostgreSQL transaction. AUTOCOMMIT, mismatched binds, and transaction loss
+  are rejected before cart CAS. Custom engines and sessions must preserve these conditions.
+- **Concurrent Idempotency and Durability (F-67; ADR-0033)**: All four purchase entrypoints use
+  tenant/key ownership before effects. Active identical requests return HTTP 409
+  `IDEMPOTENCY_IN_PROGRESS` with `Retry-After: 2`; completed identical requests replay the same
+  result, while changed fingerprints conflict. This is ownership with explicit phases, not an
+  expiring permission to submit another charge. SQL ownership requires an engine-bound session
+  factory with independent commits; caller-owned sessions/connections and connection-bound
+  factories are rejected. Custom construction without a store is explicitly non-durable, and
+  in-memory stores coordinate only callers sharing the same process and store instance.
+  Fresh requests validate agent/principal authorization before acquiring a key, then recheck
+  authorization inside the owned execution. A denied caller cannot occupy a legitimate key;
+  completed replay still validates the exact request fingerprint.
+- **Progressive Autonomy Lifecycle**: §152's four-tier tenant/agent lifecycle is a product target,
+  not a complete persisted control today. `ActionRequest.authorization_mode` describes requested
+  authority; capabilities, deterministic policy, spending limits, and approvals remain the
+  enforcement boundary. Do not interpret the request mode as independently granting authority.
+- **Reconciliation Retry Persistence (F-96; ADR-0032)**: Database-configured CLI workers now share
+  durable tenant/attempt retry budgets, backoff, and fenced leases via migration `0015`. Manually
+  constructed workers must inject the SQL retry repository; the default remains in-memory. Crashes
+  consume a retry slot; exhausted attempts require operator review. Completed history is retained
+  and no automatic reset/purge is implemented. A lease cannot cancel an already running provider
+  call. If storage waits consume a lease before it returns, the worker skips polling but retains
+  that consumed slot and its backoff. SQLite restart/concurrency tests do not establish live
+  PostgreSQL operation. The built-in reconciler rechecks expiry after payment reload/provider-ID
+  setup; custom reconcilers must guard their own internal waits. Existing counters lost before
+  migration cannot be recovered. Observation scheduling does not recover an unknown provider
+  operation ID or authorize resubmission of an ambiguous checkout.
 - **Mock, Sandbox & Test-Mode Payment Providers (No Live Money, §151, `ESC-03`)**: In addition to
   `MockPaymentProvider`, `RazorpaySandboxProvider` and `StripeTestModeProvider` implement provider
   contracts, authoritative status queries, SAGA inventory rollback, raw-byte HMAC-SHA256 webhook
@@ -52,11 +91,26 @@ Things a future engineer will otherwise discover the hard way.
   mocked HTTP transports for `JEVDecisionEngine` (`test_decision_engine_contract.py`,
   `test_property_02_decision_engine_failures.py`). Live external JEV production access remains
   escalated (`ESC-04`). Opt-in live model evaluation lives in `apps/api/tests/live/test_models_live.py`.
-- **Control Center Live Reads and Identity**: Live mutations fail loudly on network/HTTP errors,
-  while several read methods retain explicitly labeled local fallback data when the API cannot be
-  reached. The Control Center (`apps/web/`) has no operator OIDC sign-in UI flow; authenticated
-  backend endpoints support OIDC/OAuth 2.0 JWT (`JwtTokenValidator` + DPoP RFC 9449 + 900s agent
-  cap), with local/dev API keys gated in production by `AGENTPAY_ALLOW_API_KEYS_IN_PRODUCTION`.
+- **Model Budget Deployment Boundary**: (F-45) `TokenBudgetTracker` is thread-safe but
+  process-local, and a process restart resets recorded token and cost usage to zero. With N
+  gateway processes serving the same tenant or agent, effective model spend can reach N times
+  the configured budget. Operators must route each agent/tenant budget partition to a
+  single gateway process and treat a restart as a budget reset (or lower budgets to compensate),
+  or replace the tracker with a shared atomic ledger before treating its limits as fleet-wide.
+  This option was chosen over a shared store because these budgets cap advisory model usage
+  only; they never grant financial authority, which stays with the durable daily spend ledger
+  (ADR-0019).
+- **Histogram Cardinality**: Histograms now retain only bucket counts, count, and sum per label set,
+  not individual observations. Operators must still bound label cardinality (for example, never use
+  request IDs as metric labels), because distinct label sets remain distinct time series.
+- **Control Center Live Reads and Identity**: An operator enters an explicit tenant and existing
+  bearer credential in the Control Center (`apps/web/`). The token stays in memory and is cleared
+  on sign-out. Live panels report unavailable/error states on request failures and never substitute
+  fixtures, cached approval facts, or healthy/unpaused defaults. Full OIDC browser sign-in remains
+  a follow-up; authenticated backend endpoints already support OIDC/OAuth 2.0 JWT
+  (`JwtTokenValidator` + DPoP RFC 9449 + 900s agent cap), with local/dev API keys gated in production
+  by `AGENTPAY_ALLOW_API_KEYS_IN_PRODUCTION`. Live dashboard and pipeline endpoints that do not
+  exist are explicitly marked unavailable; the eight local scenarios remain demo-only.
 - **Deterministic Policy Priority (§2.2, §134)**: `combine_with_advisory` strictly prevents any
   model recommendation from loosening deterministic policy thresholds (`test_property_01_advisory_combination.py`).
 
@@ -84,7 +138,7 @@ Things a future engineer will otherwise discover the hard way.
 | 14, 15 | Standards-based OIDC/JWT + DPoP auth & short-lived agent tokens | **Implemented** — `JwtTokenValidator` (JWKS + SSRF filter + `RS256`/`PS256`/`ES256`/`EdDSA`), RFC 9449 DPoP (`dpop_proof_jtis`), 900s agent cap, 5s revocation |
 | 23 | Model gateway: timeout, retry, fallback, token budget, injection corpus | **Implemented** — `ModelGateway` with persistent pool (`F-24`), hash-only injection audit (`F-25`), `corpus_v1.json`, `JEVDecisionEngine` + `combine_with_advisory` |
 | 47 | Observability: OpenTelemetry traces, metrics, redaction, OTLP | **Implemented** — `Tracer` (2,048 ring buffer), W3C `trace_context.py`, `Meter`, `redaction.py`, JSON logs, `otlp_export.py`, `GET /api/v1/metrics` |
-| 49 | PostgreSQL persistence, shared state, migrations | **Implemented** — SQLAlchemy 2.0 models, Alembic `0001`–`0009` (`SqlAlchemyRateLimiter`, DB emergency pause, cart checkout claims, webhook replay table) |
+| 49 | PostgreSQL persistence, shared state, migrations | **Implemented** — SQLAlchemy models, Alembic `0001`–`0016` (`SqlAlchemyRateLimiter`, DB emergency pause, guarded cart checkout claims, webhook replay table, durable spend, audit-chain append, approval expiry/intent, reconciliation budgets, execution ownership) |
 | 53 | OWASP ASVS 5.0.0 mapping & verification index | **Implemented** — `docs/security/asvs-5.0.0-mapping.md`, `security/asvs/{verification.yaml,exceptions.md,asvs-v4-mapping.md}` |
 | 60 | SSRF protection (scheme/host allowlists, DNS rebinding pin) | **Implemented** — `security/ssrf.py` + `open_pinned_connection` across JWKS, JEV, x402, webhooks |
 | 61 | Payment webhooks with raw-byte HMAC, replay protection, tenant mapping | **Implemented** — `WebhookIngestionService`, `WebhookTenantResolver`, `ProviderTransactionMapping`, durable replay DB table + `BoundedRecentKeys` |
@@ -95,14 +149,16 @@ Things a future engineer will otherwise discover the hard way.
 
 ### Test Client Privilege Model
 
-`ApiTestClient.request()` defaults to `auth=True` with **least-privilege `UserRole.BUYER`**. Administrative
-endpoints reject default `ApiTestClient` requests with `403 UNAUTHORIZED_OPERATOR` unless invoked via
-`.as_admin()`. Unauthenticated checks use `.as_unauthenticated()` or `auth=False`.
+An unconfigured `ApiTestClient` has no caller persona. Protected requests require explicit
+credentials or `.as_buyer()`, `.as_agent()`, or `.as_admin()`; otherwise the client raises
+`UnconfiguredClientAuthError` instead of supplying a privileged identity. Buyer credentials do
+not authorize administrator operations. Unauthenticated checks use `.as_unauthenticated()` or
+`auth=False`.
 
 ## Can this platform move real money yet?
 
 **No.** What exists is verified domain logic, OIDC/JWT + DPoP authentication, HMAC-verified webhook
-ingestion, SQLAlchemy 2.0 relational repositories and migrations `0001`–`0009`, OpenAPI 3.2.0
+ingestion, SQLAlchemy relational repositories and migrations `0001`–`0016`, OpenAPI 3.2.0
 contracts, and sandbox/test-mode adapters (`RazorpaySandboxProvider`, `StripeTestModeProvider`).
 Cleared-for-live-money prerequisites remain escalated (`ESC-01`–`ESC-09`): production hosting/HA
 PostgreSQL, centralized secret manager/KMS, authorized live merchant credentials (§151 default

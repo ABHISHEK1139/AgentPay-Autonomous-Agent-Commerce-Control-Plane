@@ -12,6 +12,7 @@ import contextlib
 import fnmatch
 import http.client
 import ipaddress
+import re
 import socket
 import ssl
 import urllib.parse
@@ -233,8 +234,13 @@ class OutboundUrlValidator:
                 )
             resolved_ips.append(str(parsed_ip))
         except ValueError:
-            # Not an IP literal, it's a domain name
-            pass
+            # OS resolvers also accept integer, octal, hexadecimal and shortened
+            # IPv4 spellings that ipaddress deliberately rejects. Fail closed on
+            # this ambiguous numeric syntax even when DNS resolution is disabled.
+            if re.fullmatch(r"(?:0x[0-9a-f]+|[0-9]+)(?:\.(?:0x[0-9a-f]+|[0-9]+))*", ip_candidate):
+                raise InvalidUrlTargetError(
+                    "Numeric IP targets must use canonical IPv4 or IPv6 notation"
+                ) from None
 
         # 5. Check against blocked hosts
         if canonical_host in self._config.blocked_hosts:

@@ -251,6 +251,12 @@ class ApprovalAuthorizationError(InvalidApprovalError):
     code = "APPROVAL_AUTHORIZATION_DENIED"
 
 
+class ApprovalExpiredError(InvalidApprovalError):
+    """Raised when an approval decision or execution deadline has elapsed (§20)."""
+
+    code = "APPROVAL_EXPIRED"
+
+
 class ApprovalConcurrencyError(InvalidApprovalError):
     """Raised when an approval changed between read and write (§20, §177)."""
 
@@ -276,6 +282,12 @@ class PaymentDeclinedError(InvalidPaymentError):
 
 class IdempotencyConflictError(DomainError):
     code = "IDEMPOTENCY_CONFLICT"
+
+
+class IdempotencyInProgressError(DomainError):
+    """An identical execution owns the operation or requires reconciliation."""
+
+    code = "IDEMPOTENCY_IN_PROGRESS"
 
 
 class SagaCompensationError(DomainError):

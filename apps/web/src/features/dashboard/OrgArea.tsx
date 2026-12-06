@@ -1,6 +1,7 @@
 import React from "react";
 import { Badge } from "../../components/ui/Badge";
 import { Card } from "../../components/ui/Card";
+import { formatCurrencyTotals, formatMinorCurrency } from "../../services/money";
 import { MOCK_ORG_DEPARTMENTS } from "../../services/mockData";
 
 export const OrgArea: React.FC = () => {
@@ -9,14 +10,14 @@ export const OrgArea: React.FC = () => {
       <div className="grid grid-cols-1 md:grid-cols-3 gap-4">
         <Card title="Total Department Allocation" subtitle="Fiscal Quarter Q4 Budget">
           <div className="text-3xl font-black text-slate-900 mt-1 font-mono">
-            ₹10,00,000.00
+            {formatCurrencyTotals(MOCK_ORG_DEPARTMENTS, (dept) => dept.budgetAllocatedMinor)}
           </div>
           <span className="text-xs text-slate-500 mt-2 block">Across 3 business departments</span>
         </Card>
 
         <Card title="Current Quarter Burn" subtitle="Autonomous + Supervised Spend">
           <div className="text-3xl font-black text-blue-600 mt-1 font-mono">
-            ₹3,05,000.00
+            {formatCurrencyTotals(MOCK_ORG_DEPARTMENTS, (dept) => dept.budgetSpentMinor)}
           </div>
           <span className="text-xs text-slate-500 mt-2 block">30.5% budget utilization</span>
         </Card>
@@ -47,10 +48,10 @@ export const OrgArea: React.FC = () => {
                   <tr key={dept.id} className="hover:bg-slate-50/50">
                     <td className="px-4 py-3 font-bold text-slate-900">{dept.name}</td>
                     <td className="px-4 py-3 font-mono font-medium">
-                      ₹{(dept.budgetAllocatedMinor / 100).toLocaleString("en-IN")}
+                      {formatMinorCurrency(dept.budgetAllocatedMinor, dept.currency)}
                     </td>
                     <td className="px-4 py-3 font-mono font-medium">
-                      ₹{(dept.budgetSpentMinor / 100).toLocaleString("en-IN")}
+                      {formatMinorCurrency(dept.budgetSpentMinor, dept.currency)}
                     </td>
                     <td className="px-4 py-3">
                       <div className="flex items-center gap-2">

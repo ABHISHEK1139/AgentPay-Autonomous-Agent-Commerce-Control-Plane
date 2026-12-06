@@ -32,6 +32,11 @@ def test_outbound_fake_transport_receives_traceparent_on_razorpay() -> None:
             "amount": 10000,
             "currency": "INR",
             "status": "created",
+            "notes": {
+                "tenant_id": "tenant_01",
+                "intent_id": "intent_01",
+                "idempotency_key": "idemp_01",
+            },
         }
         return 200, json.dumps(resp_data).encode("utf-8"), {}
 

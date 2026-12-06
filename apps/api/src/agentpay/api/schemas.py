@@ -80,6 +80,7 @@ class ApprovalDetailResponse:
     approver_id: str | None = None
     decided_at: str | None = None
     reason: str | None = None
+    intent_purpose: str | None = None
 
 
 @dataclass(frozen=True, slots=True)

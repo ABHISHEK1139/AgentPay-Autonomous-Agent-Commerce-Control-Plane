@@ -102,6 +102,7 @@ def test_property_06_single_financial_effect(tenant_id: str, concurrency: int) -
         order_repo=order_repo,
         payment_provider=MockPaymentProvider(),
         provider_mapping_repo=mapping_repo,
+        webhook_event_repo=event_repo,
     )
     ingestion = WebhookIngestionService(
         dedup_cache=cache,

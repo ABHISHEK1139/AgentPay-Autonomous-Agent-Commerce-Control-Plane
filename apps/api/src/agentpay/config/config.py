@@ -207,6 +207,8 @@ class AppConfig:
     drain_timeout_seconds: float = 25.0
     checkout_claim_ttl_seconds: float = 300.0
     body_read_timeout_seconds: float = 30.0
+    approval_ttl_seconds: float = 900.0
+    approval_execution_window_seconds: float = 300.0
 
     @property
     def is_production_like(self) -> bool:
@@ -215,6 +217,23 @@ class AppConfig:
 
     def __post_init__(self) -> None:
         """Validate invariant contracts fail-closed (§2.4, §151, AP-005)."""
+        for field_name, env_name in (
+            ("checkout_claim_ttl_seconds", "AGENTPAY_CHECKOUT_CLAIM_TTL_SECONDS"),
+            ("approval_ttl_seconds", "AGENTPAY_APPROVAL_TTL_SECONDS"),
+            (
+                "approval_execution_window_seconds",
+                "AGENTPAY_APPROVAL_EXECUTION_WINDOW_SECONDS",
+            ),
+        ):
+            value = getattr(self, field_name)
+            if (
+                isinstance(value, bool)
+                or not isinstance(value, (int, float))
+                or not math.isfinite(value)
+                or value <= 0
+            ):
+                raise ConfigValidationError(f"{env_name} must be a positive finite number")
+
         # 1. Reject live payments unconditionally in MVP (§151)
         if self.live_payments_enabled or str(self.payment_provider).lower() in (
             "live",
@@ -660,6 +679,16 @@ class AppConfig:
             default=30.0,
             name="AGENTPAY_BODY_READ_TIMEOUT_SECONDS",
         )
+        approval_ttl = _parse_positive_float(
+            e.get("AGENTPAY_APPROVAL_TTL_SECONDS"),
+            default=900.0,
+            name="AGENTPAY_APPROVAL_TTL_SECONDS",
+        )
+        approval_execution_window = _parse_positive_float(
+            e.get("AGENTPAY_APPROVAL_EXECUTION_WINDOW_SECONDS"),
+            default=300.0,
+            name="AGENTPAY_APPROVAL_EXECUTION_WINDOW_SECONDS",
+        )
 
         # 10. JEV configuration (ADR-0015)
         jev_endpoint = (e.get("JEV_ENDPOINT_URL") or "").strip() or None
@@ -732,6 +761,8 @@ class AppConfig:
             drain_timeout_seconds=drain_timeout,
             checkout_claim_ttl_seconds=claim_ttl,
             body_read_timeout_seconds=body_read_timeout,
+            approval_ttl_seconds=approval_ttl,
+            approval_execution_window_seconds=approval_execution_window,
         )
 
     def with_overrides(self, **kwargs: Any) -> AppConfig:

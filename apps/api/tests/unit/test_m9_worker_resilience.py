@@ -25,6 +25,9 @@ from agentpay.adapters.in_memory.payment_repository import (
     InMemoryPaymentRepository,
     InMemoryProviderWebhookEventRepository,
 )
+from agentpay.adapters.in_memory.reconciliation_retry_repository import (
+    InMemoryReconciliationRetryRepository,
+)
 from agentpay.api.app import ApiTestClient
 from agentpay.api.factory import create_app
 from agentpay.application.ports.payment_port import PaymentRepository
@@ -50,6 +53,9 @@ from agentpay.infrastructure.database.repositories.outbox_repository import (
 )
 from agentpay.infrastructure.database.repositories.payment_repository import (
     SqlAlchemyPaymentRepository,
+)
+from agentpay.infrastructure.database.repositories.reconciliation_retry_repository import (
+    SqlAlchemyReconciliationRetryRepository,
 )
 from agentpay.infrastructure.database.repositories.webhook_event_repository import (
     SqlAlchemyProviderWebhookEventRepository,
@@ -79,6 +85,9 @@ def test_cli_worker_outbox_wiring_with_database() -> None:
         call_kwargs = mock_bw_cls.call_args[1]
         outbox_repo = call_kwargs.get("outbox_repo")
         assert isinstance(outbox_repo, SqlAlchemyOutboxRepository)
+        assert isinstance(
+            call_kwargs.get("reconciliation_retry_repo"), SqlAlchemyReconciliationRetryRepository
+        )
 
 
 def test_cli_worker_outbox_wiring_without_database() -> None:
@@ -100,6 +109,9 @@ def test_cli_worker_outbox_wiring_without_database() -> None:
         call_kwargs = mock_bw_cls.call_args[1]
         outbox_repo = call_kwargs.get("outbox_repo")
         assert isinstance(outbox_repo, InMemoryOutboxRepository)
+        assert isinstance(
+            call_kwargs.get("reconciliation_retry_repo"), InMemoryReconciliationRetryRepository
+        )
 
 
 # ==============================================================================
@@ -365,8 +377,10 @@ def test_worker_reconciliation_exponential_backoff() -> None:
     stats1 = worker.run_once()
     assert stats1["reconciled_payments"] == 0
     assert mock_reconciler.reconcile_timeout.call_count == 1
-    assert worker._reconciliation_retries["att_stuck_01"] == 1
-    assert "att_stuck_01" in worker._reconciliation_next_retry
+    key = ("tenant_01", "att_stuck_01")
+    state = worker.reconciliation_retry_repo.get(*key)
+    assert state is not None and state.attempt_count == 1
+    assert state.next_retry_at > now
 
     # Tick 2 immediately after: Attempt is in backoff window (2s) -> must be skipped
     stats2 = worker.run_once()
@@ -374,13 +388,14 @@ def test_worker_reconciliation_exponential_backoff() -> None:
     assert mock_reconciler.reconcile_timeout.call_count == 1  # Not called again!
 
     # Simulate elapsed backoff time:
-    worker._reconciliation_next_retry["att_stuck_01"] = now - timedelta(seconds=1)
-
-    # Tick 3: Backoff elapsed, reconciler is called a second time
-    stats3 = worker.run_once()
+    # Tick 3: advance time rather than rewriting the scheduler's private state.
+    with patch("agentpay.workers.worker.datetime") as clock:
+        clock.now.return_value = state.next_retry_at
+        stats3 = worker.run_once()
     assert stats3["reconciled_payments"] == 0
     assert mock_reconciler.reconcile_timeout.call_count == 2
-    assert worker._reconciliation_retries["att_stuck_01"] == 2
+    state = worker.reconciliation_retry_repo.get(*key)
+    assert state is not None and state.attempt_count == 2
 
 
 def test_worker_reconciliation_max_retries_quarantine() -> None:
@@ -410,22 +425,30 @@ def test_worker_reconciliation_max_retries_quarantine() -> None:
     )
     pay_repo.save("tenant_01", attempt)
 
-    # Fail 3 times, manually expiring backoff between ticks
+    # Fail 3 times, advancing the clock through each persisted backoff.
+    key = ("tenant_01", "att_quarantine_01")
+    current_time = now
     for _ in range(3):
-        worker._reconciliation_next_retry["att_quarantine_01"] = now - timedelta(seconds=1)
-        worker.run_once()
+        with patch("agentpay.workers.worker.datetime") as clock:
+            clock.now.return_value = current_time
+            worker.run_once()
+        state = worker.reconciliation_retry_repo.get(*key)
+        assert state is not None
+        current_time = state.next_retry_at
 
     assert mock_reconciler.reconcile_timeout.call_count == 3
-    assert worker._reconciliation_retries["att_quarantine_01"] == 3
+    assert state is not None
+    assert state.attempt_count == 3
 
     # Subsequent tick: retry count reached max -> reconciler is NOT called
-    worker._reconciliation_next_retry["att_quarantine_01"] = now - timedelta(seconds=1)
-    worker.run_once()
+    with patch("agentpay.workers.worker.datetime") as clock:
+        clock.now.return_value = current_time
+        worker.run_once()
     assert mock_reconciler.reconcile_timeout.call_count == 3
 
 
 def test_worker_reconciliation_cleanup_on_success() -> None:
-    """Verify retry tracking and backoff are cleaned up when reconciliation succeeds."""
+    """Success clears the lease and marks history completed instead of resetting the cap."""
     pay_repo = InMemoryPaymentRepository()
     mock_reconciler = MagicMock()
 
@@ -459,14 +482,16 @@ def test_worker_reconciliation_cleanup_on_success() -> None:
     )
     pay_repo.save("tenant_01", stuck_attempt)
 
-    # Pre-populate failure tracking
-    worker._reconciliation_retries["att_success_01"] = 2
-    worker._reconciliation_next_retry["att_success_01"] = now - timedelta(seconds=1)
-
+    key = ("tenant_01", "att_success_01")
     stats = worker.run_once()
     assert stats["reconciled_payments"] == 1
-    assert "att_success_01" not in worker._reconciliation_retries
-    assert "att_success_01" not in worker._reconciliation_next_retry
+    state = worker.reconciliation_retry_repo.get(*key)
+    assert state is not None and state.completed
+    assert state.locked_until is None
+    assert state.attempt_count == 1
+    # Even a stale repository snapshot cannot reset completed retry history.
+    worker.run_once()
+    assert mock_reconciler.reconcile_timeout.call_count == 1
 
 
 # ==============================================================================
@@ -498,13 +523,13 @@ def test_event_bus_bounded_lru_cache() -> None:
     # Bounded cache must never exceed max_cap
     assert len(bus._processed_events) == max_cap
 
-    # The oldest events (0..14) should be evicted
+    # The oldest events (0..14) should be evicted; dedup keys are (tenant_id, event_id)
     for i in range(15):
-        assert f"evt_{i:03d}" not in bus._processed_events
+        assert ("tenant_01", f"evt_{i:03d}") not in bus._processed_events
 
     # The latest events (15..24) must still be present
     for i in range(15, 25):
-        assert f"evt_{i:03d}" in bus._processed_events
+        assert ("tenant_01", f"evt_{i:03d}") in bus._processed_events
 
     # Publishing an active in-cache event again must be dropped as duplicate
     dup_event = OutboxEvent(

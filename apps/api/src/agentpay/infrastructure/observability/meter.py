@@ -2,9 +2,42 @@
 
 from __future__ import annotations
 
+import math
 import threading
+from bisect import bisect_left
 from collections import defaultdict
+from dataclasses import dataclass, field
 from typing import Any
+
+
+@dataclass(slots=True)
+class _HistogramState:
+    """Constant-size aggregate per label set (F-46).
+
+    ``sum`` is kept as a compensated (Neumaier) running total so that ``collect()`` returns
+    exactly what ``builtins.sum`` returned over the retained observations before F-46;
+    CPython 3.12+ ``sum`` uses the same compensation for floats.
+    """
+
+    count: int = 0
+    running_sum: float = 0.0
+    compensation: float = 0.0
+    bucket_counts: dict[float, int] = field(default_factory=dict)
+
+    def add(self, value: float) -> None:
+        total = self.running_sum + value
+        if abs(self.running_sum) >= abs(value):
+            self.compensation += (self.running_sum - total) + value
+        else:
+            self.compensation += (value - total) + self.running_sum
+        self.running_sum = total
+        self.count += 1
+
+    @property
+    def sum(self) -> float:
+        if self.compensation and math.isfinite(self.compensation):
+            return self.running_sum + self.compensation
+        return self.running_sum
 
 
 class Counter:
@@ -50,32 +83,41 @@ class Histogram:
     ) -> None:
         self.name = name
         self.description = description
-        self.buckets = sorted(buckets)
+        self.buckets = sorted(set(buckets))
         self._lock = threading.Lock()
-        # label_key -> list of values
-        self._records: dict[tuple[tuple[str, str], ...], list[float]] = defaultdict(list)
+        self._records: dict[tuple[tuple[str, str], ...], _HistogramState] = {}
 
     def record(self, value: float, labels: dict[str, str] | None = None) -> None:
-        """Records an observed numeric value."""
+        """Records an observed numeric value using bounded aggregate storage."""
         label_key = tuple(sorted((labels or {}).items()))
         with self._lock:
-            self._records[label_key].append(value)
+            state = self._records.setdefault(label_key, _HistogramState())
+            if not state.bucket_counts:
+                state.bucket_counts = dict.fromkeys(self.buckets, 0)
+            state.add(value)
+            if not math.isnan(value):
+                bucket_index = bisect_left(self.buckets, value)
+                if bucket_index < len(self.buckets):
+                    bucket = self.buckets[bucket_index]
+                    state.bucket_counts[bucket] += 1
 
     def collect(self) -> list[dict[str, Any]]:
-        """Collects histogram statistics."""
+        """Collects histogram statistics without retaining individual observations."""
         with self._lock:
             results = []
-            for labels, vals in self._records.items():
-                count = len(vals)
-                total = sum(vals)
-                bucket_counts = {b: sum(1 for v in vals if v <= b) for b in self.buckets}
+            for labels, state in self._records.items():
+                bucket_counts: dict[float, int] = {}
+                cumulative = 0
+                for bucket in self.buckets:
+                    cumulative += state.bucket_counts.get(bucket, 0)
+                    bucket_counts[bucket] = cumulative
                 results.append(
                     {
                         "name": self.name,
                         "labels": dict(labels),
-                        "count": count,
-                        "sum": total,
-                        "avg": total / count if count else 0.0,
+                        "count": state.count,
+                        "sum": state.sum,
+                        "avg": state.sum / state.count if state.count else 0.0,
                         "buckets": bucket_counts,
                     }
                 )

@@ -50,7 +50,8 @@ ESCALATION_COLUMNS = (
     "Date",
 )
 
-FINDING_ID_PATTERN = re.compile(r"^F-\d{2}$")
+# Keep zero-padded original IDs while permitting the register to grow past F-99.
+FINDING_ID_PATTERN = re.compile(r"^F-\d{2,}$")
 STATUS_PATTERN = re.compile(r"^`([A-Z_]+)`$")
 ISO_DATE_PATTERN = re.compile(r"\b\d{4}-\d{2}-\d{2}\b")
 # A pipe preceded by a backslash is part of the cell text, not a column separator.
@@ -131,10 +132,19 @@ def parse_table(
         return [], [f"no table with columns {columns} under {heading!r}"]
 
     rows: list[FindingRow] = []
-    # Skip the header and the `| --- |` delimiter row; the table ends at the first non-table line.
+    # Skip the header and the delimiter; record likely finding rows after an
+    # interruption rather than silently treating the rest of the section as absent.
+    table_ended = False
     for line_number, line in section[header_index + 2 :]:
         if not line.lstrip().startswith("|"):
-            break
+            table_ended = True
+            continue
+        if table_ended:
+            if columns == FINDINGS_COLUMNS:
+                cells_after_end = _split_cells(line)
+                if cells_after_end and FINDING_ID_PATTERN.fullmatch(cells_after_end[0]):
+                    violations.append(f"line {line_number}: finding row outside the Findings table")
+            continue
         cells = _split_cells(line)
         if len(cells) != len(columns):
             violations.append(
@@ -288,12 +298,38 @@ def test_checker_accepts_well_formed_sample() -> None:
     assert len(findings) == MINIMUM_FINDING_ROWS + 3
 
 
+def test_checker_accepts_three_digit_findings_and_detects_hidden_rows() -> None:
+    row = "| F-100 | 1 | T | L | `FIXED` | E | `test_f100.py` | 1 passed | 2026-12-06 |"
+    findings, violations = check_gap_register(_register([row]))
+    assert violations == []
+    assert findings[-1].finding_id == "F-100"
+    _, hidden = check_gap_register(_register(["", row]))
+    assert any("finding row outside the Findings table" in item for item in hidden)
+
+
 def test_checker_rejects_fixed_row_without_gate_counts() -> None:
     sample = _register(["| F-40 | 1 | T | L | `FIXED` | E | `test_f40.py` | — | 2026-05-01 |"])
 
     _, violations = check_gap_register(sample)
 
     assert violations == ["line 25 (F-40): FIXED row must record the gate output counts"]
+
+
+def test_checker_rejects_finding_rows_after_table_interruption() -> None:
+    for separator in ("", "Accidental text separating findings"):
+        sample = _register([separator, "| F-40 | 1 | T | L | `FIXED` | E | — | — | — |"])
+
+        _, violations = check_gap_register(sample)
+
+        assert any("finding row outside the Findings table" in item for item in violations)
+
+
+def test_checker_rejects_duplicate_hidden_after_table_interruption() -> None:
+    sample = _register(["", "| F-05 | 1 | T | L | `OPEN` | E | — | — | — |"])
+
+    _, violations = check_gap_register(sample)
+
+    assert any("finding row outside the Findings table" in item for item in violations)
 
 
 def test_checker_rejects_fixed_row_without_test_or_date() -> None:

@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 import threading
-from datetime import UTC
+from datetime import UTC, datetime
 
 from sqlalchemy import CursorResult, select, update
 from sqlalchemy.orm import Session, sessionmaker
@@ -18,6 +18,7 @@ from agentpay.domain.approval import (
 from agentpay.domain.errors import (
     ApprovalBindingMismatchError,
     ApprovalConcurrencyError,
+    ApprovalExpiredError,
     CrossTenantAccessError,
     InvalidCommerceError,
 )
@@ -73,6 +74,8 @@ class SqlAlchemyApprovalRepository(BaseSqlAlchemyRepository, ApprovalRepository)
                         approver_id=approval.approver_id,
                         decided_at=approval.decided_at,
                         reason=approval.reason,
+                        expires_at=approval.expires_at,
+                        execution_expires_at=approval.execution_expires_at,
                     )
                 )
                 res = session.execute(stmt)
@@ -113,6 +116,9 @@ class SqlAlchemyApprovalRepository(BaseSqlAlchemyRepository, ApprovalRepository)
                     approver_id=approval.approver_id,
                     decided_at=approval.decided_at,
                     reason=approval.reason,
+                    expires_at=approval.expires_at,
+                    execution_expires_at=approval.execution_expires_at,
+                    intent_purpose=approval.intent_purpose,
                     agent_id=approval.binding.agent_id,
                     principal_id=approval.binding.principal_id,
                 )
@@ -126,6 +132,9 @@ class SqlAlchemyApprovalRepository(BaseSqlAlchemyRepository, ApprovalRepository)
                 model.approver_id = approval.approver_id
                 model.decided_at = approval.decided_at
                 model.reason = approval.reason
+                model.expires_at = approval.expires_at
+                model.execution_expires_at = approval.execution_expires_at
+                model.intent_purpose = approval.intent_purpose
                 model.agent_id = approval.binding.agent_id
                 model.principal_id = approval.binding.principal_id
             session.commit()
@@ -170,6 +179,7 @@ class SqlAlchemyApprovalRepository(BaseSqlAlchemyRepository, ApprovalRepository)
 
     def atomic_consume(self, tenant_id: str, approval_id: str) -> Approval:
         """Atomically verify and transition approval to CONSUMED under transaction (§20, §177 Vector 10)."""
+        now = datetime.now(UTC)
         with self._lock, self._session() as session:
             stmt = (
                 update(ApprovalModel)
@@ -177,6 +187,8 @@ class SqlAlchemyApprovalRepository(BaseSqlAlchemyRepository, ApprovalRepository)
                     ApprovalModel.tenant_id == tenant_id,
                     ApprovalModel.approval_id == approval_id,
                     ApprovalModel.status == ApprovalStatus.APPROVED.value,
+                    ApprovalModel.execution_expires_at.is_not(None),
+                    ApprovalModel.execution_expires_at > now,
                 )
                 .values(status=ApprovalStatus.CONSUMED.value)
             )
@@ -199,6 +211,40 @@ class SqlAlchemyApprovalRepository(BaseSqlAlchemyRepository, ApprovalRepository)
                     raise ApprovalAlreadyConsumedError(
                         f"Approval '{approval_id}' has already been consumed"
                     )
+                if model.status == ApprovalStatus.APPROVED.value:
+                    deadline = model.execution_expires_at
+                    if deadline is None:
+                        session.execute(
+                            update(ApprovalModel)
+                            .where(
+                                ApprovalModel.tenant_id == tenant_id,
+                                ApprovalModel.approval_id == approval_id,
+                                ApprovalModel.status == ApprovalStatus.APPROVED.value,
+                            )
+                            .values(
+                                status=ApprovalStatus.EXPIRED.value,
+                                reason="Approval has no execution deadline",
+                            )
+                        )
+                        session.commit()
+                        raise ApprovalExpiredError("Approval has no execution deadline")
+                    if deadline.tzinfo is None:
+                        deadline = deadline.replace(tzinfo=UTC)
+                    if deadline <= now:
+                        session.execute(
+                            update(ApprovalModel)
+                            .where(
+                                ApprovalModel.tenant_id == tenant_id,
+                                ApprovalModel.approval_id == approval_id,
+                                ApprovalModel.status == ApprovalStatus.APPROVED.value,
+                            )
+                            .values(
+                                status=ApprovalStatus.EXPIRED.value,
+                                reason="Approval execution window expired",
+                            )
+                        )
+                        session.commit()
+                        raise ApprovalExpiredError("Approval execution window has expired")
                 raise ApprovalBindingMismatchError(
                     f"Approval is in status '{model.status}', not APPROVED"
                 )
@@ -225,6 +271,12 @@ class SqlAlchemyApprovalRepository(BaseSqlAlchemyRepository, ApprovalRepository)
         dec_at = model.decided_at
         if dec_at is not None and dec_at.tzinfo is None:
             dec_at = dec_at.replace(tzinfo=UTC)
+        expires_at = model.expires_at
+        if expires_at is not None and expires_at.tzinfo is None:
+            expires_at = expires_at.replace(tzinfo=UTC)
+        execution_expires_at = model.execution_expires_at
+        if execution_expires_at is not None and execution_expires_at.tzinfo is None:
+            execution_expires_at = execution_expires_at.replace(tzinfo=UTC)
 
         binding = ApprovalBinding(
             action_id=model.action_id,
@@ -246,4 +298,7 @@ class SqlAlchemyApprovalRepository(BaseSqlAlchemyRepository, ApprovalRepository)
             approver_id=model.approver_id,
             decided_at=dec_at,
             reason=model.reason,
+            expires_at=expires_at,
+            execution_expires_at=execution_expires_at,
+            intent_purpose=model.intent_purpose,
         )

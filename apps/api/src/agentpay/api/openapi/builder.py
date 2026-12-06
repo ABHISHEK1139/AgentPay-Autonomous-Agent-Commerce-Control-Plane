@@ -20,6 +20,16 @@ from agentpay.api.openapi.components import (
 from agentpay.api.routes import ROUTES, RouteTable
 
 _CACHED_SPEC: dict[str, Any] | None = None
+_BODY_PURCHASE_ROUTES = frozenset(
+    {
+        "protocol_ap2_mandates",
+        "protocol_ap2_payments",
+        "protocol_uap_rpc",
+        "protocol_uap_messages",
+        "protocol_x402_pay",
+        "protocol_x402_challenge",
+    }
+)
 
 
 def build_openapi_spec(route_table: RouteTable = ROUTES) -> dict[str, Any]:
@@ -111,6 +121,21 @@ def build_openapi_spec(route_table: RouteTable = ROUTES) -> dict[str, Any]:
                             }
                         },
                     }
+                    if status_code == 409 and (
+                        route.idempotency == "header" or route.route_id in _BODY_PURCHASE_ROUTES
+                    ):
+                        responses["409"]["description"] = (
+                            "Conflicting request, or IDEMPOTENCY_IN_PROGRESS while the "
+                            "same purchase execution is owned by another handler. "
+                            "Retry the identical request; never create a new payment key "
+                            "to bypass an uncertain execution."
+                        )
+                        responses["409"]["headers"] = {
+                            "Retry-After": {
+                                "description": "Seconds before retrying an in-progress request.",
+                                "schema": {"type": "integer", "minimum": 1},
+                            }
+                        }
 
             # If rate-limited route, ensure 429 response is declared with rate limit headers
             if route.rate_limit_class is not None and "429" not in responses:

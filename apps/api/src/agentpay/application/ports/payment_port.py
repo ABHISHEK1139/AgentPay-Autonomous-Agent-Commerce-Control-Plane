@@ -6,8 +6,10 @@ an explicit `tenant_id` partition parameter (§49, §50).
 
 from __future__ import annotations
 
+from datetime import datetime
 from typing import Protocol, runtime_checkable
 
+from agentpay.domain.execution_ownership import ExecutionOwnership
 from agentpay.domain.money import Money
 from agentpay.domain.payments import (
     IdempotencyRecord,
@@ -118,8 +120,75 @@ class IdempotencyStore(Protocol):
         """Retrieve previously recorded operation result for a key."""
         ...
 
-    def save(self, tenant_id: str, record: IdempotencyRecord) -> None:
+    def save(
+        self,
+        tenant_id: str,
+        record: IdempotencyRecord,
+        *,
+        owner_token: str | None = None,
+    ) -> None:
         """Store operation result associated with an idempotency key."""
+        ...
+
+    def acquire_execution(
+        self,
+        tenant_id: str,
+        key: str,
+        operation_type: str,
+        request_fingerprint: str,
+        owner_token: str,
+        *,
+        cart_id: str | None = None,
+        approval_id: str | None = None,
+    ) -> bool:
+        """Claim execution atomically; False means an identical operation is active.
+
+        Changed active requests conflict. True with the existing owner unchanged
+        permits read-only canonical replay validation. A matching explicit approval
+        continuation may claim a new owner. Age never permits takeover.
+        """
+        ...
+
+    def get_execution(self, tenant_id: str, key: str) -> ExecutionOwnership | None: ...
+
+    def mark_execution_effects(self, tenant_id: str, key: str, owner_token: str) -> bool:
+        """Owner CAS CLAIMED -> EFFECTS_STARTED; required before resource effects."""
+        ...
+
+    def mark_execution_dispatch(self, tenant_id: str, key: str, owner_token: str) -> bool:
+        """Owner CAS EFFECTS_STARTED -> DISPATCH_STARTED before provider create."""
+        ...
+
+    def bind_execution_cart(
+        self,
+        tenant_id: str,
+        key: str,
+        owner_token: str,
+        cart_id: str,
+    ) -> bool: ...
+
+    def bind_execution_payment(
+        self,
+        tenant_id: str,
+        key: str,
+        owner_token: str,
+        payment_attempt_id: str,
+    ) -> bool: ...
+
+    def finish_execution(self, tenant_id: str, key: str, owner_token: str) -> bool:
+        """Finish this owner after its result is persisted, or untouched validation ends."""
+        ...
+
+    def cancel_execution(self, tenant_id: str, key: str, owner_token: str) -> bool:
+        """Owner CAS CLAIMED -> CANCELLED only; never cancel a possibly mutated action."""
+        ...
+
+    def list_stale_executions(
+        self,
+        before: datetime,
+        limit: int = 100,
+    ) -> list[ExecutionOwnership]:
+        """Bounded maintenance enumeration across tenants; recovery CAS is tenant-scoped."""
         ...
 
 
@@ -197,6 +266,27 @@ class ProviderWebhookEventRepository(Protocol):
             (event, True) if newly claimed and recorded.
             (existing_event, False) if event with same (provider, provider_account_id, event_id) was already recorded.
         """
+        ...
+
+    def claim_for_reconciliation(
+        self, event_pk: str, attempt_count: int, payload_hash: str | None
+    ) -> bool:
+        """Fence a reconciliation inside its settlement transaction.
+
+        The row lock must be held until finalization commits. False means another
+        delivery already finalized or superseded this claim.
+        """
+        ...
+
+    def finalize_reconciliation(
+        self,
+        event_pk: str,
+        attempt_count: int,
+        payload_hash: str | None,
+        entity_reference: str | None,
+        quarantine_reason: str | None = None,
+    ) -> bool:
+        """Finalize a currently processing claim within the settlement transaction."""
         ...
 
     def mark_processed(

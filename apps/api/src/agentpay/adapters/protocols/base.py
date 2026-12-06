@@ -60,6 +60,16 @@ class MissingCurrencyError(ProtocolError):
     code: str = "MISSING_CURRENCY"
 
 
+class LegacyAcpMultiItemUnsupportedError(MalformedPayloadError):
+    """Raised when a legacy ACP checkout carries more than one item (F-53).
+
+    Legacy ACP executes one variant and quantity, so a multi-item request would charge the
+    cart total while ordering only the first line. It is rejected before execution.
+    """
+
+    code: str = "ACP_LEGACY_MULTI_ITEM_UNSUPPORTED"
+
+
 class UnsupportedPaymentAssetError(ProtocolError):
     """Raised when an on-chain or external asset is not mapped to an approved currency (§1.2, §18.6)."""
 

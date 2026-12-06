@@ -70,19 +70,130 @@ class SqlAlchemyProviderWebhookEventRepository(
                 existing = session.scalar(stmt)
             if existing is None:
                 session.add(ProviderWebhookEventModel.from_domain(event))
-            else:
-                existing.status = event.status.value
-                existing.attempt_count = event.attempt_count
-                existing.last_error_code = event.last_error_code
-                existing.entity_reference = event.entity_reference
-                existing.updated_at = event.updated_at
-                existing.provider_account_id = event.provider_account_id or ""
-                existing.event_type = event.event_type
-                existing.payload_hash = event.payload_hash
-                existing.trace_id = event.trace_id
-                existing.delivery_id = event.delivery_id
-                existing.replay_identity_version = event.replay_identity_version
+                session.commit()
+                return
+            # Status transitions are an atomic compare-and-set. Checking an ORM
+            # snapshot and then writing by primary key alone lets a delayed handler
+            # overwrite a newer terminal status after waiting on a row lock.
+            if event.status is WebhookEventStatus.PROCESSING:
+                return
+            result = session.execute(
+                update(ProviderWebhookEventModel)
+                .where(
+                    ProviderWebhookEventModel.id == existing.id,
+                    ProviderWebhookEventModel.status == WebhookEventStatus.PROCESSING.value,
+                    ProviderWebhookEventModel.attempt_count == event.attempt_count,
+                    ProviderWebhookEventModel.payload_hash == event.payload_hash,
+                )
+                .values(
+                    status=event.status.value,
+                    attempt_count=event.attempt_count,
+                    last_error_code=event.last_error_code,
+                    entity_reference=event.entity_reference,
+                    updated_at=event.updated_at,
+                    provider_account_id=event.provider_account_id or "",
+                    event_type=event.event_type,
+                    payload_hash=event.payload_hash,
+                    trace_id=event.trace_id,
+                    delivery_id=event.delivery_id,
+                    replay_identity_version=event.replay_identity_version,
+                )
+            )
+            if getattr(result, "rowcount", 0) == 1:
+                session.commit()
+
+    @staticmethod
+    def _claim_failed_retry(
+        session: Session, model: ProviderWebhookEventModel, event: ProviderWebhookEvent
+    ) -> tuple[ProviderWebhookEvent, bool]:
+        """Claim only the failed row generation that was observed by this caller."""
+        retried = event.mark_processing()
+        payload_hash_filter = (
+            ProviderWebhookEventModel.payload_hash.is_(None)
+            if event.payload_hash is None
+            else ProviderWebhookEventModel.payload_hash == event.payload_hash
+        )
+        error_filter = (
+            ProviderWebhookEventModel.last_error_code.is_(None)
+            if event.last_error_code is None
+            else ProviderWebhookEventModel.last_error_code == event.last_error_code
+        )
+        result = session.execute(
+            update(ProviderWebhookEventModel)
+            .where(
+                ProviderWebhookEventModel.id == event.id,
+                ProviderWebhookEventModel.status == WebhookEventStatus.FAILED.value,
+                ProviderWebhookEventModel.attempt_count == event.attempt_count,
+                payload_hash_filter,
+                error_filter,
+            )
+            .values(
+                status=retried.status.value,
+                attempt_count=retried.attempt_count,
+                last_error_code=retried.last_error_code,
+                updated_at=retried.updated_at,
+            )
+        )
+        if getattr(result, "rowcount", 0) == 1:
             session.commit()
+            return retried, True
+
+        session.rollback()
+        refreshed = session.get(ProviderWebhookEventModel, model.id)
+        return (refreshed.to_domain() if refreshed is not None else event), False
+
+    def claim_for_reconciliation(
+        self, event_pk: str, attempt_count: int, payload_hash: str | None
+    ) -> bool:
+        """Lock the current processing generation until its settlement commits."""
+        with self._session() as session:
+            model = session.scalar(
+                select(ProviderWebhookEventModel)
+                .where(ProviderWebhookEventModel.id == event_pk)
+                .with_for_update()
+            )
+            return bool(
+                model is not None
+                and model.status == WebhookEventStatus.PROCESSING.value
+                and model.attempt_count == attempt_count
+                and model.payload_hash == payload_hash
+            )
+
+    def finalize_reconciliation(
+        self,
+        event_pk: str,
+        attempt_count: int,
+        payload_hash: str | None,
+        entity_reference: str | None,
+        quarantine_reason: str | None = None,
+    ) -> bool:
+        """Finalize only the locked processing generation inside settlement's transaction."""
+        with self._session() as session:
+            model = session.scalar(
+                select(ProviderWebhookEventModel)
+                .where(ProviderWebhookEventModel.id == event_pk)
+                .with_for_update()
+            )
+            if (
+                model is None
+                or model.status != WebhookEventStatus.PROCESSING.value
+                or model.attempt_count != attempt_count
+                or model.payload_hash != payload_hash
+            ):
+                return False
+            event = model.to_domain()
+            updated = (
+                event.mark_quarantined(quarantine_reason)
+                if quarantine_reason is not None
+                else event.mark_processed(entity_reference)
+            )
+            model.status = updated.status.value
+            model.attempt_count = updated.attempt_count
+            model.last_error_code = updated.last_error_code
+            model.entity_reference = updated.entity_reference
+            model.updated_at = updated.updated_at
+            session.flush()
+            return True
 
     def claim_event(
         self,
@@ -122,6 +233,7 @@ class SqlAlchemyProviderWebhookEventRepository(
                 replay_identity_version=replay_identity_version,
             )
 
+        requested_payload_hash = event.payload_hash
         with self._session() as session:
             try:
                 model = ProviderWebhookEventModel.from_domain(event)
@@ -139,30 +251,15 @@ class SqlAlchemyProviderWebhookEventRepository(
                 existing = session.scalar(stmt)
                 if existing is not None:
                     event = existing.to_domain()
-                    if event.status == WebhookEventStatus.FAILED and (
-                        event.last_error_code in TRANSIENT_WEBHOOK_ERROR_CODES
-                        or event.last_error_code == "TEMPORARY_FAILURE"
-                    ):
-                        retried = event.mark_processing()
-                        result = session.execute(
-                            update(ProviderWebhookEventModel)
-                            .where(
-                                ProviderWebhookEventModel.id == existing.id,
-                                ProviderWebhookEventModel.status == event.status.value,
-                            )
-                            .values(
-                                status=retried.status.value,
-                                attempt_count=retried.attempt_count,
-                                last_error_code=retried.last_error_code,
-                                updated_at=retried.updated_at,
-                            )
+                    if (
+                        event.status == WebhookEventStatus.FAILED
+                        and (
+                            event.last_error_code in TRANSIENT_WEBHOOK_ERROR_CODES
+                            or event.last_error_code == "TEMPORARY_FAILURE"
                         )
-                        if getattr(result, "rowcount", 0) == 1:
-                            session.commit()
-                            return retried, True
-                        session.rollback()
-                        refreshed = session.get(ProviderWebhookEventModel, existing.id)
-                        return (refreshed.to_domain() if refreshed else event), False
+                        and event.payload_hash == requested_payload_hash
+                    ):
+                        return self._claim_failed_retry(session, existing, event)
                     return event, False
 
                 existing_any = session.scalar(
@@ -173,33 +270,29 @@ class SqlAlchemyProviderWebhookEventRepository(
                 )
                 if existing_any is not None:
                     event = existing_any.to_domain()
-                    if event.status == WebhookEventStatus.FAILED and (
-                        event.last_error_code in TRANSIENT_WEBHOOK_ERROR_CODES
-                        or event.last_error_code == "TEMPORARY_FAILURE"
+                    if (
+                        event.status == WebhookEventStatus.FAILED
+                        and (
+                            event.last_error_code in TRANSIENT_WEBHOOK_ERROR_CODES
+                            or event.last_error_code == "TEMPORARY_FAILURE"
+                        )
+                        and event.payload_hash == requested_payload_hash
                     ):
-                        retried = event.mark_processing()
-                        existing_any.status = retried.status.value
-                        existing_any.attempt_count = retried.attempt_count
-                        existing_any.last_error_code = retried.last_error_code
-                        existing_any.updated_at = retried.updated_at
-                        session.commit()
-                        return retried, True
+                        return self._claim_failed_retry(session, existing_any, event)
                     return event, False
 
                 existing_pk = session.get(ProviderWebhookEventModel, event.id)
                 if existing_pk is not None:
                     event = existing_pk.to_domain()
-                    if event.status == WebhookEventStatus.FAILED and (
-                        event.last_error_code in TRANSIENT_WEBHOOK_ERROR_CODES
-                        or event.last_error_code == "TEMPORARY_FAILURE"
+                    if (
+                        event.status == WebhookEventStatus.FAILED
+                        and (
+                            event.last_error_code in TRANSIENT_WEBHOOK_ERROR_CODES
+                            or event.last_error_code == "TEMPORARY_FAILURE"
+                        )
+                        and event.payload_hash == requested_payload_hash
                     ):
-                        retried = event.mark_processing()
-                        existing_pk.status = retried.status.value
-                        existing_pk.attempt_count = retried.attempt_count
-                        existing_pk.last_error_code = retried.last_error_code
-                        existing_pk.updated_at = retried.updated_at
-                        session.commit()
-                        return retried, True
+                        return self._claim_failed_retry(session, existing_pk, event)
                     return event, False
                 raise
 
@@ -229,10 +322,22 @@ class SqlAlchemyProviderWebhookEventRepository(
             if model is None:
                 return None
             domain_ev = model.to_domain().mark_processed(entity_reference)
-            model.status = domain_ev.status.value
-            model.entity_reference = domain_ev.entity_reference
-            model.last_error_code = None
-            model.updated_at = domain_ev.updated_at
+            result = session.execute(
+                update(ProviderWebhookEventModel)
+                .where(
+                    ProviderWebhookEventModel.id == model.id,
+                    ProviderWebhookEventModel.status == model.status,
+                    ProviderWebhookEventModel.attempt_count == model.attempt_count,
+                )
+                .values(
+                    status=domain_ev.status.value,
+                    entity_reference=domain_ev.entity_reference,
+                    last_error_code=None,
+                    updated_at=domain_ev.updated_at,
+                )
+            )
+            if getattr(result, "rowcount", 0) != 1:
+                return None
             session.commit()
             return domain_ev
 
@@ -262,9 +367,21 @@ class SqlAlchemyProviderWebhookEventRepository(
             if model is None:
                 return None
             domain_ev = model.to_domain().mark_failed(error_code)
-            model.status = domain_ev.status.value
-            model.last_error_code = domain_ev.last_error_code
-            model.updated_at = domain_ev.updated_at
+            result = session.execute(
+                update(ProviderWebhookEventModel)
+                .where(
+                    ProviderWebhookEventModel.id == model.id,
+                    ProviderWebhookEventModel.status == model.status,
+                    ProviderWebhookEventModel.attempt_count == model.attempt_count,
+                )
+                .values(
+                    status=domain_ev.status.value,
+                    last_error_code=domain_ev.last_error_code,
+                    updated_at=domain_ev.updated_at,
+                )
+            )
+            if getattr(result, "rowcount", 0) != 1:
+                return None
             session.commit()
             return domain_ev
 
@@ -294,8 +411,20 @@ class SqlAlchemyProviderWebhookEventRepository(
             if model is None:
                 return None
             domain_ev = model.to_domain().mark_quarantined(reason_code)
-            model.status = domain_ev.status.value
-            model.last_error_code = domain_ev.last_error_code
-            model.updated_at = domain_ev.updated_at
+            result = session.execute(
+                update(ProviderWebhookEventModel)
+                .where(
+                    ProviderWebhookEventModel.id == model.id,
+                    ProviderWebhookEventModel.status == model.status,
+                    ProviderWebhookEventModel.attempt_count == model.attempt_count,
+                )
+                .values(
+                    status=domain_ev.status.value,
+                    last_error_code=domain_ev.last_error_code,
+                    updated_at=domain_ev.updated_at,
+                )
+            )
+            if getattr(result, "rowcount", 0) != 1:
+                return None
             session.commit()
             return domain_ev

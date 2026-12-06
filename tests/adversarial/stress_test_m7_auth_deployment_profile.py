@@ -94,6 +94,7 @@ def run_probe_2_agent_impersonation_prevention() -> bool:
             "resource_id": "prod_01",
             "variant_id": "var_01",
             "amount_minor": 1000,
+            "currency": "INR",  # explicit since F-52 (missing currency -> 422)
         },
     )
     assert status == 403
@@ -111,6 +112,7 @@ def run_probe_2_agent_impersonation_prevention() -> bool:
             "resource_id": "prod_01",
             "variant_id": "var_01",
             "amount_minor": 129900,
+            "currency": "INR",  # explicit since F-52 (missing currency -> 422)
         },
     )
     assert status_ok == 200
@@ -160,6 +162,7 @@ def run_probe_3_agent_cannot_approve_decisions() -> bool:
             "resource_id": "prod_01",
             "variant_id": "var_expensive",
             "amount_minor": 800000,
+            "currency": "INR",  # explicit since F-52 (missing currency -> 422)
         },
     )
     assert status_req == 200

@@ -118,11 +118,13 @@ from agentpay.domain.errors import (
     ApprovalAuthorizationError,
     ApprovalBindingMismatchError,
     ApprovalConcurrencyError,
+    ApprovalExpiredError,
     CheckoutInProgressError,
     CrossTenantAccessError,
     DependencyUnavailableError,
     DomainError,
     IdempotencyConflictError,
+    IdempotencyInProgressError,
     InsufficientInventoryError,
     PrivilegeEscalationAttemptError,
     RateLimitExceededError,
@@ -533,6 +535,8 @@ class AgentPayApiApp:
         headers: dict[str, str] | None = None,
     ) -> tuple[int, dict[str, Any]]:
         effective_trace_id = trace_id or _current_trace_id.get()
+        if code == "IDEMPOTENCY_IN_PROGRESS":
+            headers = {"retry-after": "2", **(headers or {})}
         if headers:
             self._update_response_headers(headers)
         if code == "DEPENDENCY_UNAVAILABLE":
@@ -1358,6 +1362,17 @@ class AgentPayApiApp:
             if str(supplied) != str(bound):
                 mismatches[field_name] = {"supplied": supplied, "bound": bound}
                 messages.append(f"{label} mismatch: supplied '{supplied}' != bound '{bound}'")
+        supplied_purpose = body.get("intent_purpose")
+        if (
+            approval.intent_purpose is not None
+            and supplied_purpose is not None
+            and supplied_purpose != approval.intent_purpose
+        ):
+            mismatches["intent_purpose"] = {
+                "supplied": supplied_purpose,
+                "bound": approval.intent_purpose,
+            }
+            messages.append("Intent purpose differs from the approval request")
         if not mismatches:
             return None
         return self._error_response(
@@ -1367,6 +1382,54 @@ class AgentPayApiApp:
             request_id,
             details={"mismatches": mismatches},
         )
+
+    def _approval_intent_purpose(
+        self,
+        tenant_id: str,
+        credential: Credential,
+        approval_id: object,
+        supplied_purpose: object,
+        fallback: str,
+        request_id: str,
+    ) -> tuple[str, tuple[int, dict[str, Any]] | None]:
+        """Authorize approval access before restoring or validating private intent."""
+        if approval_id is not None and (
+            not isinstance(approval_id, str) or not approval_id.strip()
+        ):
+            return fallback, self._error_response(
+                422,
+                "INVALID_APPROVAL_ID",
+                "approval_id must be a non-empty string when supplied",
+                request_id,
+            )
+        if supplied_purpose is not None and (
+            not isinstance(supplied_purpose, str) or not supplied_purpose.strip()
+        ):
+            return fallback, self._error_response(
+                422,
+                "INVALID_INTENT_PURPOSE",
+                "intent_purpose must be a non-empty string when supplied",
+                request_id,
+            )
+        if not isinstance(approval_id, str) or not approval_id:
+            return (supplied_purpose if supplied_purpose is not None else fallback), None
+        repository = self.orchestrator._approval_repo
+        approval = repository.get(tenant_id, approval_id) if repository is not None else None
+        if approval is None:
+            return (supplied_purpose if supplied_purpose is not None else fallback), None
+        authorization_error = self._authorize_approval_execution(credential, approval, request_id)
+        if authorization_error is not None:
+            return fallback, authorization_error
+        mismatch = self._binding_override_error(
+            approval, {"intent_purpose": supplied_purpose}, request_id
+        )
+        if mismatch is not None:
+            return fallback, mismatch
+        if approval.intent_purpose is not None:
+            return approval.intent_purpose, None
+        if supplied_purpose is not None:
+            return supplied_purpose, None
+        return fallback, None
 
     def _authorize_acp_session_access(
         self,
@@ -1472,7 +1535,7 @@ class AgentPayApiApp:
                     has_body = (raw_body is not None and len(raw_body) > 0) or (body is not None)
                     if has_body:
                         ct = hdrs.get("content-type", "").strip().lower()
-                        if not ct.startswith("application/json"):
+                        if ct.split(";", maxsplit=1)[0].strip() != "application/json":
                             status_code, resp_data = self._error_response(
                                 415,
                                 "UNSUPPORTED_MEDIA_TYPE",
@@ -1753,6 +1816,9 @@ class AgentPayApiApp:
 
         # Authenticate if caller supplied credentials on any protected route
         has_auth = bool(headers.get("authorization") or headers.get("x-api-key"))
+        # Credential from early authentication, reused by the main gate below so a
+        # single-use DPoP proof is validated exactly once per request (RFC 9449 §11.1, F-63).
+        cred_early: Credential | None = None
         if (
             has_auth
             and path
@@ -2016,9 +2082,12 @@ class AgentPayApiApp:
             }
 
         # --- AUTHENTICATION ENFORCEMENT (§14) ---
-        cred, auth_err = self._authenticate_request(
-            headers, request_id, peer_address=peer_address, method=method, url=path
-        )
+        if cred_early is not None:
+            cred, auth_err = cred_early, None
+        else:
+            cred, auth_err = self._authenticate_request(
+                headers, request_id, peer_address=peer_address, method=method, url=path
+            )
         if auth_err is not None or cred is None:
             return (
                 auth_err
@@ -2704,6 +2773,27 @@ class AgentPayApiApp:
                     details={"received": amt_raw},
                 )
 
+            checkout_currency = req.get("currency")
+            if not isinstance(checkout_currency, str) or not checkout_currency.strip():
+                return self._error_response(
+                    422,
+                    "MISSING_CURRENCY",
+                    "currency must be an explicit non-empty ISO 4217 code",
+                    request_id,
+                )
+
+            approval_id = req.get("approval_id")
+            purpose, purpose_error = self._approval_intent_purpose(
+                tenant_id,
+                cred,
+                approval_id,
+                req.get("intent_purpose"),
+                "cart checkout",
+                request_id,
+            )
+            if purpose_error is not None:
+                return purpose_error
+
             action = ActionRequest(
                 action_id=str(req.get("action_id") or f"act_{uuid.uuid4().hex[:12]}"),
                 tenant_id=tenant_id,
@@ -2713,14 +2803,12 @@ class AgentPayApiApp:
                 action="checkout",
                 resource=ResourceRef(type="cart", id=checkout_cart_id),
                 requested_at=datetime.now(UTC),
-                intent=Intent(purpose=str(req.get("intent_purpose", "cart checkout"))),
-                amount=Money(amt_raw, str(req.get("currency", "INR"))),
+                intent=Intent(purpose=purpose),
+                amount=Money(amt_raw, checkout_currency),
                 authorization_mode=AuthorizationMode.AUTONOMOUS,
             )
 
             set_log_action_id(action.action_id)
-            approval_id = req.get("approval_id")
-
             try:
                 if approval_id:
                     cart_res = self.orchestrator.execute_approved_cart_purchase(
@@ -2744,6 +2832,8 @@ class AgentPayApiApp:
                     set_log_order_id(cart_res.orders[0].order_id)
             except ApprovalAlreadyConsumedError as err:
                 return self._error_response(409, "APPROVAL_ALREADY_CONSUMED", str(err), request_id)
+            except ApprovalExpiredError as err:
+                return self._error_response(409, err.code, str(err), request_id)
             except ApprovalBindingMismatchError as err:
                 return self._error_response(422, "APPROVAL_BINDING_MISMATCH", str(err), request_id)
             except CrossTenantAccessError as err:
@@ -2756,6 +2846,8 @@ class AgentPayApiApp:
                 return self._error_response(409, "INSUFFICIENT_INVENTORY", str(err), request_id)
             except CheckoutInProgressError as err:
                 return self._error_response(409, "CHECKOUT_IN_PROGRESS", str(err), request_id)
+            except IdempotencyInProgressError as err:
+                return self._error_response(409, err.code, str(err), request_id)
             except DependencyUnavailableError as err:
                 return self._error_response(503, "DEPENDENCY_UNAVAILABLE", str(err), request_id)
             except IdempotencyConflictError as err:
@@ -2898,6 +2990,15 @@ class AgentPayApiApp:
                         details={"received": qty_raw},
                     )
 
+                action_currency = req.get("currency")
+                if not isinstance(action_currency, str) or not action_currency.strip():
+                    return self._error_response(
+                        422,
+                        "MISSING_CURRENCY",
+                        "currency must be an explicit non-empty ISO 4217 code",
+                        request_id,
+                    )
+
                 sub = ActionSubmissionRequest(
                     action_id=req["action_id"],
                     principal_id=req["principal_id"],
@@ -2907,7 +3008,7 @@ class AgentPayApiApp:
                     resource_type=req.get("resource_type", "product"),
                     resource_id=req["resource_id"],
                     amount_minor=amt_raw,
-                    currency=req.get("currency", "INR"),
+                    currency=action_currency,
                     intent_purpose=req.get("intent_purpose", "procurement"),
                     variant_id=req["variant_id"],
                     quantity=qty_raw,
@@ -2931,6 +3032,17 @@ class AgentPayApiApp:
             if identity_err is not None:
                 return identity_err
 
+            purpose, purpose_error = self._approval_intent_purpose(
+                tenant_id,
+                cred,
+                sub.approval_id,
+                req.get("intent_purpose"),
+                "procurement",
+                request_id,
+            )
+            if purpose_error is not None:
+                return purpose_error
+
             try:
                 action = ActionRequest(
                     action_id=sub.action_id,
@@ -2941,7 +3053,7 @@ class AgentPayApiApp:
                     action=sub.action,
                     resource=ResourceRef(type=sub.resource_type, id=sub.resource_id),
                     requested_at=datetime.now(UTC),
-                    intent=Intent(purpose=sub.intent_purpose),
+                    intent=Intent(purpose=purpose),
                     amount=Money(sub.amount_minor, sub.currency),
                     authorization_mode=AuthorizationMode.AUTONOMOUS,
                 )
@@ -2972,6 +3084,8 @@ class AgentPayApiApp:
                     set_log_order_id(res.order.order_id)
             except ApprovalAlreadyConsumedError as err:
                 return self._error_response(409, "APPROVAL_ALREADY_CONSUMED", str(err), request_id)
+            except ApprovalExpiredError as err:
+                return self._error_response(409, err.code, str(err), request_id)
             except ApprovalBindingMismatchError as err:
                 return self._error_response(422, "APPROVAL_BINDING_MISMATCH", str(err), request_id)
             except CrossTenantAccessError as err:
@@ -2984,6 +3098,8 @@ class AgentPayApiApp:
                 return self._error_response(409, "INSUFFICIENT_INVENTORY", str(err), request_id)
             except CheckoutInProgressError as err:
                 return self._error_response(409, "CHECKOUT_IN_PROGRESS", str(err), request_id)
+            except IdempotencyInProgressError as err:
+                return self._error_response(409, err.code, str(err), request_id)
             except DependencyUnavailableError as err:
                 return self._error_response(503, "DEPENDENCY_UNAVAILABLE", str(err), request_id)
             except IdempotencyConflictError as err:
@@ -3026,6 +3142,7 @@ class AgentPayApiApp:
                             "merchant_id": a.binding.merchant_id,
                             "resource_id": a.binding.resource_id,
                             "action_version": a.binding.action_version,
+                            "intent_purpose": a.intent_purpose,
                             "requested_at": a.requested_at.isoformat(),
                         }
                     )
@@ -3063,6 +3180,7 @@ class AgentPayApiApp:
                     "merchant_id": appr_obj.binding.merchant_id,
                     "resource_id": appr_obj.binding.resource_id,
                     "action_version": appr_obj.binding.action_version,
+                    "intent_purpose": appr_obj.intent_purpose,
                     "requested_at": appr_obj.requested_at.isoformat(),
                     "approver_id": appr_obj.approver_id,
                     "decided_at": appr_obj.decided_at.isoformat() if appr_obj.decided_at else None,
@@ -3121,7 +3239,8 @@ class AgentPayApiApp:
                                 resource=ResourceRef(type="cart", id=appr.binding.resource_id),
                                 requested_at=datetime.now(UTC),
                                 intent=Intent(
-                                    purpose=str(req.get("intent_purpose", "cart checkout"))
+                                    purpose=appr.intent_purpose
+                                    or str(req.get("intent_purpose", "cart checkout"))
                                 ),
                                 amount=Money(
                                     appr.binding.amount.minor_units,
@@ -3141,6 +3260,8 @@ class AgentPayApiApp:
                             return self._error_response(
                                 409, "APPROVAL_ALREADY_CONSUMED", str(err), request_id
                             )
+                        except ApprovalExpiredError as err:
+                            return self._error_response(409, err.code, str(err), request_id)
                         except ApprovalBindingMismatchError as err:
                             return self._error_response(
                                 422, "APPROVAL_BINDING_MISMATCH", str(err), request_id
@@ -3157,6 +3278,10 @@ class AgentPayApiApp:
                             return self._error_response(
                                 409, "INSUFFICIENT_INVENTORY", str(err), request_id
                             )
+                        except IdempotencyInProgressError as err:
+                            return self._error_response(409, err.code, str(err), request_id)
+                        except DependencyUnavailableError as err:
+                            return self._error_response(503, err.code, str(err), request_id)
                         except IdempotencyConflictError as err:
                             return self._error_response(
                                 409, "IDEMPOTENCY_CONFLICT", str(err), request_id
@@ -3220,7 +3345,10 @@ class AgentPayApiApp:
                                 type=str(req.get("resource_type", "product")), id=resource_id
                             ),
                             requested_at=datetime.now(UTC),
-                            intent=Intent(purpose=str(req.get("intent_purpose", "procurement"))),
+                            intent=Intent(
+                                purpose=appr.intent_purpose
+                                or str(req.get("intent_purpose", "procurement"))
+                            ),
                             amount=Money(amount_minor, currency),
                             authorization_mode=AuthorizationMode.AUTONOMOUS,
                             version=appr.binding.action_version,
@@ -3238,6 +3366,8 @@ class AgentPayApiApp:
                         return self._error_response(
                             409, "APPROVAL_ALREADY_CONSUMED", str(err), request_id
                         )
+                    except ApprovalExpiredError as err:
+                        return self._error_response(409, err.code, str(err), request_id)
                     except ApprovalBindingMismatchError as err:
                         return self._error_response(
                             422, "APPROVAL_BINDING_MISMATCH", str(err), request_id
@@ -3254,6 +3384,10 @@ class AgentPayApiApp:
                         return self._error_response(
                             409, "INSUFFICIENT_INVENTORY", str(err), request_id
                         )
+                    except IdempotencyInProgressError as err:
+                        return self._error_response(409, err.code, str(err), request_id)
+                    except DependencyUnavailableError as err:
+                        return self._error_response(503, err.code, str(err), request_id)
                     except IdempotencyConflictError as err:
                         return self._error_response(
                             409, "IDEMPOTENCY_CONFLICT", str(err), request_id
@@ -3323,6 +3457,8 @@ class AgentPayApiApp:
                 except ApprovalAuthorizationError as err:
                     return self._error_response(403, err.code, str(err), request_id)
                 except ApprovalConcurrencyError as err:
+                    return self._error_response(409, err.code, str(err), request_id)
+                except ApprovalExpiredError as err:
                     return self._error_response(409, err.code, str(err), request_id)
                 except DomainError as err:
                     return self._error_response(400, err.code, str(err), request_id)
@@ -3426,7 +3562,12 @@ class AgentPayApiApp:
 
                 raw_body = json.dumps(body or {}, sort_keys=True).encode("utf-8")
                 req_hash = hashlib.sha256(raw_body).hexdigest()
-                idem_key = f"acp_{clean_acp_path}_{idempotency_key}"
+                # Scope the key to the authenticated identity and endpoint (ADR-0016 §2,
+                # ADR-0025, F-60) so another caller can never replay this caller's response.
+                actor_kind = "agent" if cred.role is None else cred.role.value
+                idem_key = (
+                    f"acp:{actor_kind}:{cred.principal_id}:{clean_acp_path}:{idempotency_key}"
+                )
 
                 existing_record = self.idempotency_store.get(tenant_id, idem_key)
                 if existing_record is not None:
@@ -3576,9 +3717,15 @@ class AgentPayApiApp:
                 except AcpSessionNotFoundError as err:
                     return self._error_response(404, err.code, str(err), request_id, err.details)
                 except AcpSessionStateError as err:
-                    return self._error_response(400, err.code, str(err), request_id, err.details)
+                    state_status = 409 if err.code == "CHECKOUT_IN_PROGRESS" else 400
+                    return self._error_response(
+                        state_status, err.code, str(err), request_id, err.details
+                    )
                 except AcpSessionError as err:
-                    return self._error_response(400, err.code, str(err), request_id, err.details)
+                    acp_err_status = 422 if err.code == "MISSING_CURRENCY" else 400
+                    return self._error_response(
+                        acp_err_status, err.code, str(err), request_id, err.details
+                    )
                 except DomainError as err:
                     return self._error_response(400, err.code, str(err), request_id)
 
@@ -3603,7 +3750,10 @@ class AgentPayApiApp:
                 except AcpSessionNotFoundError as err:
                     return self._error_response(404, err.code, str(err), request_id, err.details)
                 except AcpSessionError as err:
-                    return self._error_response(400, err.code, str(err), request_id, err.details)
+                    acp_err_status = 422 if err.code == "MISSING_CURRENCY" else 400
+                    return self._error_response(
+                        acp_err_status, err.code, str(err), request_id, err.details
+                    )
                 except DomainError as err:
                     return self._error_response(400, err.code, str(err), request_id)
 
@@ -3639,6 +3789,95 @@ class AgentPayApiApp:
                     request_id,
                 )
             trust_anchors = self._resolve_ap2_trust_anchors(tenant_id)
+            if not trust_anchors:
+                return self._error_response(
+                    422,
+                    "MANDATE_VERIFICATION_FAILED",
+                    "No trusted AP2 verification key configured for tenant",
+                    request_id,
+                    {"reason": "untrusted_mandate"},
+                )
+            # Bind the mandate to the server-side checkout named in the path, after
+            # authorizing the caller and before consuming the mandate (F-62, ADR-0016 §3
+            # step 8, ADR-0025).
+            ap2_session_id = path[len("/api/v1/protocols/ap2/v0.2/checkouts/") : -len("/mandates")]
+            ap2_session = self.acp_session_repo.get(tenant_id, ap2_session_id)
+            ap2_cart = (
+                self.acp_session_service.cart_repo.get(tenant_id, ap2_session.cart_id)
+                if ap2_session is not None
+                else None
+            )
+            if ap2_session is None or ap2_cart is None:
+                return self._error_response(
+                    404,
+                    "CHECKOUT_NOT_FOUND",
+                    f"Checkout '{ap2_session_id}' not found",
+                    request_id,
+                )
+            identity_err = self._check_actor_identity(
+                cred,
+                tenant_id=tenant_id,
+                agent_id=ap2_cart.agent_id,
+                principal_id=ap2_cart.principal_id,
+                request_id=request_id,
+                context="AP2 mandate presentation",
+            )
+            if identity_err is not None:
+                return identity_err
+            if not ap2_session.is_open or ap2_session.is_expired():
+                return self._error_response(
+                    409,
+                    "CHECKOUT_NOT_OPEN",
+                    f"Checkout '{ap2_session_id}' is '{ap2_session.status}' and cannot accept a mandate",
+                    request_id,
+                )
+            cart_view = self.orchestrator.get_cart_payload(tenant_id, ap2_cart.cart_id) or {}
+            bound_amount = cart_view.get("total_minor")
+            bound_currency = cart_view.get("currency")
+            bound_merchant = cart_view.get("merchant_id")
+            bound_lines: dict[str, int] = {}
+            for line in cart_view.get("items", []):
+                line_variant = str(line.get("variant_id") or "")
+                bound_lines[line_variant] = bound_lines.get(line_variant, 0) + int(
+                    line.get("quantity") or 0
+                )
+            if (
+                not isinstance(bound_amount, int)
+                or not isinstance(bound_currency, str)
+                or not bound_currency
+                or not isinstance(bound_merchant, str)
+                or not bound_merchant
+                or not bound_lines
+            ):
+                return self._error_response(
+                    409,
+                    "CHECKOUT_NOT_PRICED",
+                    f"Checkout '{ap2_session_id}' has no priced single-merchant cart to bind",
+                    request_id,
+                )
+            body_mismatches: dict[str, dict[str, Any]] = {}
+            for field_name, bound_value in (
+                ("expected_amount_minor", bound_amount),
+                ("expected_currency", bound_currency),
+                ("expected_merchant_id", bound_merchant),
+            ):
+                supplied = req_body.get(field_name)
+                if supplied is None:
+                    continue
+                if field_name == "expected_currency":
+                    matches = str(supplied).upper() == bound_currency.upper()
+                else:
+                    matches = supplied == bound_value
+                if not matches:
+                    body_mismatches[field_name] = {"supplied": supplied, "bound": bound_value}
+            if body_mismatches:
+                return self._error_response(
+                    422,
+                    "AP2_BINDING_MISMATCH",
+                    "Request expectations contradict the server-side checkout",
+                    request_id,
+                    {"mismatches": body_mismatches},
+                )
             try:
                 verified = self.ap2_mandate_verifier.verify_mandate(
                     tenant_id=tenant_id,
@@ -3646,12 +3885,15 @@ class AgentPayApiApp:
                     checkout_mandate_sd_jwt=str(co_mandate),
                     payment_mandate_sd_jwt=str(pm_mandate),
                     trusted_keys=trust_anchors,
-                    expected_merchant_id=req_body.get("expected_merchant_id"),
-                    expected_amount_minor=req_body.get("expected_amount_minor"),
-                    expected_currency=req_body.get("expected_currency"),
+                    expected_merchant_id=bound_merchant,
+                    expected_amount_minor=bound_amount,
+                    expected_currency=bound_currency,
+                    expected_line_items=bound_lines,
+                    expected_checkout_id=ap2_session_id,
                 )
                 return 200, {
                     "status": "VERIFIED",
+                    "checkout_id": ap2_session_id,
                     "mandate_id": verified.transaction_id,
                     "amount_minor": verified.amount_minor,
                     "currency": verified.currency,
@@ -3736,6 +3978,8 @@ class AgentPayApiApp:
                 return self._error_response(409, "INSUFFICIENT_INVENTORY", str(err), request_id)
             except CheckoutInProgressError as err:
                 return self._error_response(409, "CHECKOUT_IN_PROGRESS", str(err), request_id)
+            except IdempotencyInProgressError as err:
+                return self._error_response(409, err.code, str(err), request_id)
             except DependencyUnavailableError as err:
                 return self._error_response(503, "DEPENDENCY_UNAVAILABLE", str(err), request_id)
             except IdempotencyConflictError as err:
@@ -3819,6 +4063,12 @@ class AgentPayApiApp:
                 )
             except InsufficientInventoryError as err:
                 return self._error_response(409, "INSUFFICIENT_INVENTORY", str(err), request_id)
+            except IdempotencyInProgressError as err:
+                return self._error_response(409, err.code, str(err), request_id)
+            except DependencyUnavailableError as err:
+                return self._error_response(503, err.code, str(err), request_id)
+            except IdempotencyConflictError as err:
+                return self._error_response(409, err.code, str(err), request_id)
             except DomainError as err:
                 return self._error_response(400, err.code, str(err), request_id)
 
@@ -3898,6 +4148,12 @@ class AgentPayApiApp:
                 )
             except InsufficientInventoryError as err:
                 return self._error_response(409, "INSUFFICIENT_INVENTORY", str(err), request_id)
+            except IdempotencyInProgressError as err:
+                return self._error_response(409, err.code, str(err), request_id)
+            except DependencyUnavailableError as err:
+                return self._error_response(503, err.code, str(err), request_id)
+            except IdempotencyConflictError as err:
+                return self._error_response(409, err.code, str(err), request_id)
             except DomainError as err:
                 return self._error_response(400, err.code, str(err), request_id)
 
@@ -3979,6 +4235,12 @@ class AgentPayApiApp:
                 )
             except InsufficientInventoryError as err:
                 return self._error_response(409, "INSUFFICIENT_INVENTORY", str(err), request_id)
+            except IdempotencyInProgressError as err:
+                return self._error_response(409, err.code, str(err), request_id)
+            except DependencyUnavailableError as err:
+                return self._error_response(503, err.code, str(err), request_id)
+            except IdempotencyConflictError as err:
+                return self._error_response(409, err.code, str(err), request_id)
             except DomainError as err:
                 return self._error_response(400, err.code, str(err), request_id)
 

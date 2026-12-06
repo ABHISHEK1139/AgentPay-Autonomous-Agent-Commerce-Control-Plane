@@ -1,6 +1,7 @@
 import React from "react";
 import { Badge } from "../../components/ui/Badge";
 import { Card } from "../../components/ui/Card";
+import { formatCurrencyTotals, formatMinorCurrency } from "../../services/money";
 import { MOCK_BUYER_AGENTS } from "../../services/mockData";
 
 export const BuyerArea: React.FC = () => {
@@ -18,10 +19,10 @@ export const BuyerArea: React.FC = () => {
 
         <Card title="Autonomous Spend (24h)" subtitle="Aggregated daily expenditure">
           <div className="text-3xl font-black text-emerald-600 mt-1 font-mono">
-            ₹1,749.00
+            {formatCurrencyTotals(MOCK_BUYER_AGENTS, (agent) => agent.dailySpentMinor)}
           </div>
           <span className="text-xs text-slate-500 mt-2 block">
-            Within daily cap limit of ₹10,000.00
+            Daily caps: {formatCurrencyTotals(MOCK_BUYER_AGENTS, (agent) => agent.dailyLimitMinor)}
           </span>
         </Card>
 
@@ -59,13 +60,13 @@ export const BuyerArea: React.FC = () => {
                     </Badge>
                   </td>
                   <td className="px-4 py-3 font-mono font-medium">
-                    ₹{(agent.singleLimitMinor / 100).toLocaleString("en-IN")}
+                    {formatMinorCurrency(agent.singleLimitMinor, agent.currency)}
                   </td>
                   <td className="px-4 py-3 font-mono font-medium">
-                    ₹{(agent.dailyLimitMinor / 100).toLocaleString("en-IN")}
+                    {formatMinorCurrency(agent.dailyLimitMinor, agent.currency)}
                   </td>
                   <td className="px-4 py-3 font-mono text-slate-600">
-                    ₹{(agent.dailySpentMinor / 100).toLocaleString("en-IN")}
+                    {formatMinorCurrency(agent.dailySpentMinor, agent.currency)}
                   </td>
                   <td className="px-4 py-3">
                     <div className="flex flex-wrap gap-1">

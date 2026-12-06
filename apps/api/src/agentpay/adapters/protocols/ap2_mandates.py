@@ -174,6 +174,64 @@ def _base64url_decode(s: str) -> bytes:
     return base64.urlsafe_b64decode(s.encode("ascii"))
 
 
+def _checkout_merchant_id(checkout_payload: Mapping[str, Any]) -> str | None:
+    """Merchant ID from a merchant-signed checkout_jwt (``merchant_id`` or ``merchant.id``)."""
+    raw = checkout_payload.get("merchant_id")
+    if raw is None:
+        merchant = checkout_payload.get("merchant")
+        if isinstance(merchant, Mapping):
+            raw = merchant.get("id")
+    return str(raw) if raw is not None and str(raw) else None
+
+
+def _payee_id(payee: Any) -> str | None:
+    """Payee identifier from a Payment Mandate ``payee`` (object with ``id`` or a string)."""
+    if isinstance(payee, Mapping):
+        raw = payee.get("id")
+        return str(raw) if raw is not None else None
+    if isinstance(payee, str) and payee:
+        return payee
+    return None
+
+
+def _checkout_line_items(checkout_payload: Mapping[str, Any]) -> dict[str, int]:
+    """Aggregate checkout_jwt line items into {item_id: quantity}, failing closed on bad shapes.
+
+    An item is identified by ``variant_id`` or ``product.id`` (AP2 v0.2 example shape).
+    """
+    raw_items = checkout_payload.get("line_items")
+    if not isinstance(raw_items, list) or not raw_items:
+        raise MandateVerificationError(
+            "checkout_jwt must list line_items to bind to the checkout",
+            details={"reason": "invalid_mandate"},
+        )
+    totals: dict[str, int] = {}
+    for idx, item in enumerate(raw_items):
+        if not isinstance(item, Mapping):
+            raise MandateVerificationError(
+                f"checkout_jwt line item #{idx} must be an object",
+                details={"reason": "invalid_mandate"},
+            )
+        item_id = item.get("variant_id")
+        product = item.get("product")
+        if item_id is None and isinstance(product, Mapping):
+            item_id = product.get("id")
+        quantity = item.get("quantity")
+        if (
+            not isinstance(item_id, str)
+            or not item_id
+            or isinstance(quantity, bool)
+            or not isinstance(quantity, int)
+            or quantity <= 0
+        ):
+            raise MandateVerificationError(
+                f"checkout_jwt line item #{idx} needs an item id and a positive integer quantity",
+                details={"reason": "invalid_mandate"},
+            )
+        totals[item_id] = totals.get(item_id, 0) + quantity
+    return totals
+
+
 @dataclass(frozen=True, slots=True)
 class VerifiedAp2Mandate:
     """Result of successful AP2 mandate verification."""
@@ -268,8 +326,14 @@ class Ap2MandateVerifier:
         expected_currency: str | None = None,
         *,
         trusted_keys: Sequence[Any] | None = None,
+        expected_line_items: Mapping[str, int] | None = None,
+        expected_checkout_id: str | None = None,
     ) -> VerifiedAp2Mandate:
-        """Verify checkout JWT and SD-JWT mandate chain according to AP2 v0.2."""
+        """Verify checkout JWT and SD-JWT mandate chain according to AP2 v0.2.
+
+        ``expected_*`` values must come from server-side checkout state (ADR-0016 §3 step 8,
+        ADR-0025). Every binding check runs before the mandate is consumed.
+        """
         now = datetime.now(UTC).timestamp()
 
         anchor_input = trusted_keys if trusted_keys is not None else public_key
@@ -294,6 +358,18 @@ class Ap2MandateVerifier:
                 "checkout_jwt issued in future", details={"reason": "invalid_mandate"}
             )
 
+        if expected_checkout_id is not None:
+            checkout_refs = [
+                ch_payload[name] for name in ("session_id", "checkout_id") if name in ch_payload
+            ]
+            if not checkout_refs:
+                checkout_refs = [ch_payload.get("order_id")]
+            if any(reference != expected_checkout_id for reference in checkout_refs):
+                raise MandateVerificationError(
+                    "checkout_jwt identity does not match the server-side checkout",
+                    details={"reason": "invalid_mandate"},
+                )
+
         # Compute checkout_hash
         checkout_hash = _base64url_encode(hashlib.sha256(checkout_jwt_str.encode("ascii")).digest())
 
@@ -315,6 +391,21 @@ class Ap2MandateVerifier:
         if co_exp is not None and co_exp + self.clock_skew_seconds < now:
             raise MandateVerificationError(
                 "Checkout Mandate expired", details={"reason": "expired_mandate"}
+            )
+
+        # The closed Checkout Mandate's checkout_hash is the hash of checkout_jwt (AP2 v0.2
+        # checkout_mandate.md); a mandate for a different checkout must not verify (F-62).
+        co_hash = co_claims.get("checkout_hash", co_disclosures.get("checkout_hash"))
+        if co_hash is not None and co_hash != checkout_hash:
+            raise MandateVerificationError(
+                "Checkout Mandate checkout_hash does not match the supplied checkout_jwt",
+                details={"reason": "invalid_mandate"},
+            )
+        co_embedded_jwt = co_claims.get("checkout_jwt", co_disclosures.get("checkout_jwt"))
+        if co_embedded_jwt is not None and co_embedded_jwt != checkout_jwt_str:
+            raise MandateVerificationError(
+                "Checkout Mandate checkout_jwt does not match the supplied checkout_jwt",
+                details={"reason": "invalid_mandate"},
             )
 
         # 3. Parse & cryptographically verify Payment Mandate SD-JWT
@@ -387,8 +478,48 @@ class Ap2MandateVerifier:
                 details={"reason": "invalid_mandate"},
             )
 
-        # 6. Evaluate constraints
-        constraints = {**co_claims.get("constraints", {}), **pm_claims.get("constraints", {})}
+        # 6. Resolve the merchant from the merchant-signed checkout_jwt; a Checkout Mandate
+        # that names a different merchant is rejected (F-62, ADR-0025).
+        signed_merchant = _checkout_merchant_id(ch_payload)
+        co_merchant = co_claims.get("merchant_id")
+        if (
+            signed_merchant is not None
+            and co_merchant is not None
+            and str(co_merchant) != signed_merchant
+        ):
+            raise MandateVerificationError(
+                f"Checkout Mandate merchant '{co_merchant}' does not match checkout_jwt "
+                f"merchant '{signed_merchant}'",
+                details={"reason": "invalid_mandate"},
+            )
+        merchant_id = str(signed_merchant or co_merchant or "merchant_default")
+        if expected_merchant_id and merchant_id != expected_merchant_id:
+            raise MandateVerificationError(
+                f"Merchant '{merchant_id}' does not match expected '{expected_merchant_id}'",
+                details={"reason": "invalid_mandate"},
+            )
+        if expected_merchant_id:
+            payee_id = _payee_id(pm_claims.get("payee") or pm_disclosures.get("payee"))
+            if payee_id != expected_merchant_id:
+                raise MandateVerificationError(
+                    f"Payment Mandate payee '{payee_id}' does not match merchant "
+                    f"'{expected_merchant_id}'",
+                    details={"reason": "invalid_mandate"},
+                )
+        if expected_line_items is not None:
+            signed_lines = _checkout_line_items(ch_payload)
+            if signed_lines != dict(expected_line_items):
+                raise MandateVerificationError(
+                    "checkout_jwt line items do not match the checkout",
+                    details={
+                        "reason": "invalid_mandate",
+                        "checkout_jwt_line_items": signed_lines,
+                        "expected_line_items": dict(expected_line_items),
+                    },
+                )
+
+        # 7. Evaluate each mandate's constraints separately so one mandate can never
+        # replace a constraint set by the other (F-62).
         allowed_constraint_keys = {
             "checkout.allowed_merchants",
             "checkout.line_items",
@@ -396,17 +527,17 @@ class Ap2MandateVerifier:
             "payment.allowed_payees",
             "payment.reference",
         }
+        constraint_items: list[tuple[str, Any]] = []
+        for source in (co_claims, pm_claims):
+            raw_constraints = source.get("constraints", {})
+            if not isinstance(raw_constraints, dict):
+                raise MandateVerificationError(
+                    "Mandate constraints must be an object",
+                    details={"reason": "unresolved_constraint"},
+                )
+            constraint_items.extend(raw_constraints.items())
 
-        merchant_id = str(
-            co_claims.get("merchant_id") or ch_payload.get("merchant_id", "merchant_default")
-        )
-        if expected_merchant_id and merchant_id != expected_merchant_id:
-            raise MandateVerificationError(
-                f"Merchant '{merchant_id}' does not match expected '{expected_merchant_id}'",
-                details={"reason": "invalid_mandate"},
-            )
-
-        for c_key, c_val in constraints.items():
+        for c_key, c_val in constraint_items:
             if c_key not in allowed_constraint_keys:
                 raise MandateVerificationError(
                     f"Unresolved or unsupported constraint '{c_key}'",
@@ -436,7 +567,7 @@ class Ap2MandateVerifier:
                         details={"reason": "unresolved_constraint"},
                     )
 
-        # 7. Enforce single-use via leaf JWT hash in idempotency store (§20, ADR-0016)
+        # 8. Enforce single-use via leaf JWT hash in idempotency store (§20, ADR-0016)
         if self.idempotency_store is not None:
             leaf_hash = hashlib.sha256(pm_leaf.encode("utf-8")).hexdigest()
             idempotency_key = f"ap2_mandate_{leaf_hash}"

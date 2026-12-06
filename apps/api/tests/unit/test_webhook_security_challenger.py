@@ -253,7 +253,8 @@ def test_challenger_probe_5_replay_defense_and_concurrency() -> None:
     assert resp2.body["status"] == "DUPLICATE"
     assert resp2.body["previous_status"] == "PROCESSED"
 
-    # Altered payload with same event_id also returns HTTP 200 DUPLICATE
+    # Altered signed content with the same terminal event identity is acknowledged
+    # as a duplicate and raises a security alert.
     altered = dict(payload)
     altered["provider_payment_id"] = "prov_hijack_123"
     resp3 = client.post_webhook("payment.captured", altered)

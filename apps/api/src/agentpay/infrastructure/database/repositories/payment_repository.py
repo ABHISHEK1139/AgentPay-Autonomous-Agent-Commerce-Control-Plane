@@ -27,6 +27,9 @@ from agentpay.infrastructure.database.models.payments import (
     RefundModel,
 )
 from agentpay.infrastructure.database.repositories.base import BaseSqlAlchemyRepository
+from agentpay.infrastructure.database.repositories.execution_ownership import (
+    SqlAlchemyExecutionOwnershipStore,
+)
 from agentpay.infrastructure.database.repositories.order_repository import (
     SqlAlchemyOrderRepository,
 )
@@ -200,7 +203,7 @@ class SqlAlchemyRefundRepository(BaseSqlAlchemyRepository, RefundRepository):
             ]
 
 
-class SqlAlchemyIdempotencyStore(BaseSqlAlchemyRepository, IdempotencyStore):
+class SqlAlchemyIdempotencyStore(SqlAlchemyExecutionOwnershipStore, IdempotencyStore):
     """SQLAlchemy-backed repository for IdempotencyRecord persistence."""
 
     def __init__(self, session_or_factory: sessionmaker[Session] | Session) -> None:
@@ -224,12 +227,19 @@ class SqlAlchemyIdempotencyStore(BaseSqlAlchemyRepository, IdempotencyStore):
                 created_at=model.created_at,
             )
 
-    def save(self, tenant_id: str, record: IdempotencyRecord) -> None:
+    def save(
+        self,
+        tenant_id: str,
+        record: IdempotencyRecord,
+        *,
+        owner_token: str | None = None,
+    ) -> None:
         if record.tenant_id != tenant_id:
             raise CrossTenantAccessError(
                 f"Idempotency record tenant '{record.tenant_id}' does not match partition '{tenant_id}'"
             )
-        with self._session() as session:
+        with self._execution_session() as session:
+            self._guard_execution_save(session, tenant_id, record, owner_token)
             stmt = select(IdempotencyRecordModel).where(
                 IdempotencyRecordModel.tenant_id == tenant_id,
                 IdempotencyRecordModel.key == record.key,

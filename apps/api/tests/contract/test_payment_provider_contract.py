@@ -71,6 +71,8 @@ class FakeRazorpayTransport:
                 "amount": payload.get("amount"),
                 "currency": payload.get("currency"),
                 "status": status,
+                "amount_paid": payload.get("amount", 0) if self.auto_capture else 0,
+                "amount_due": 0 if self.auto_capture else payload.get("amount", 0),
                 "receipt": receipt,
                 "notes": payload.get("notes", {}),
             }
@@ -162,9 +164,20 @@ class FakeRazorpayTransport:
 
         elif method == "POST" and "/refund" in url:
             refund_id = f"rfnd_{uuid.uuid4().hex[:14]}"
+            payment_id = url.split("/payments/")[-1].split("/refund")[0]
+            payment = self.payments.get(payment_id, {})
             return (
                 200,
-                json.dumps({"id": refund_id, "amount": payload.get("amount")}).encode("utf-8"),
+                json.dumps(
+                    {
+                        "id": refund_id,
+                        "amount": payload.get("amount"),
+                        "currency": payment.get("currency"),
+                        "payment_id": payment_id,
+                        "status": "processed",
+                        "notes": payload.get("notes", {}),
+                    }
+                ).encode("utf-8"),
                 {"Content-Type": "application/json"},
             )
 
@@ -240,9 +253,11 @@ class FakeStripeTransport:
             resp = {
                 "id": pi_id,
                 "amount": amount,
+                "amount_received": amount if status == "succeeded" else 0,
                 "currency": currency,
                 "status": status,
                 "capture_method": capture_method,
+                "livemode": False,
                 "metadata": metadata,
             }
             self.payment_intents[pi_id] = resp
@@ -270,6 +285,9 @@ class FakeStripeTransport:
             pi_id = url.split("/payment_intents/")[-1].split("/capture")[0]
             if pi_id in self.payment_intents:
                 self.payment_intents[pi_id]["status"] = "succeeded"
+                self.payment_intents[pi_id]["amount_received"] = self.payment_intents[pi_id][
+                    "amount"
+                ]
                 return (
                     200,
                     json.dumps(self.payment_intents[pi_id]).encode("utf-8"),
@@ -286,10 +304,21 @@ class FakeStripeTransport:
         elif method == "POST" and url.endswith("/refunds"):
             re_id = f"re_{uuid.uuid4().hex[:16]}"
             amount = int(parsed_form.get("amount", [0])[0])
+            pi_id = parsed_form.get("payment_intent", [""])[0]
+            payment_intent = self.payment_intents.get(pi_id)
+            if payment_intent is None:
+                return 404, b'{"error":{"message":"Unknown payment intent"}}', {}
             resp = {
                 "id": re_id,
                 "amount": amount,
+                "currency": payment_intent["currency"],
+                "payment_intent": pi_id,
                 "status": "succeeded",
+                "metadata": {
+                    key.removeprefix("metadata[").removesuffix("]"): value[0]
+                    for key, value in parsed_form.items()
+                    if key.startswith("metadata[") and key.endswith("]")
+                },
             }
             return 200, json.dumps(resp).encode("utf-8"), {"Content-Type": "application/json"}
 
@@ -363,15 +392,29 @@ def test_contract_create_payment_auto_capture_success(provider: PaymentProvider)
     assert attempt.status == PaymentStatus.CAPTURED
 
 
+def _expected_manual_create_status(provider: PaymentProvider) -> PaymentStatus:
+    """Status a manual-capture create may honestly report for each provider.
+
+    F-39 justification (design.md, "Existing-test corrections"): the Razorpay sandbox
+    adapter creates a Razorpay *order*, which Razorpay reports as ``created`` before any
+    payment exists. Reporting AUTHORIZED there invented provider evidence, so the sandbox
+    adapter now reports CREATED. Simulated providers that model an authorisation keep the
+    original AUTHORIZED expectation unchanged.
+    """
+    if isinstance(provider, RazorpaySandboxProvider):
+        return PaymentStatus.CREATED
+    return PaymentStatus.AUTHORIZED
+
+
 def test_contract_create_payment_manual_capture_success(
     provider_manual_capture: PaymentProvider,
 ) -> None:
-    """create_payment with auto_capture=False produces an AUTHORIZED PaymentAttempt."""
+    """create_payment with auto_capture=False never reports capture (AUTHORIZED, or CREATED for a Razorpay order)."""
     attempt = provider_manual_capture.create_payment(
         "tenant_01", "intent_02", Money(5000, "USD"), "idem_create_2"
     )
     assert attempt.tenant_id == "tenant_01"
-    assert attempt.status == PaymentStatus.AUTHORIZED
+    assert attempt.status == _expected_manual_create_status(provider_manual_capture)
 
 
 def test_contract_create_payment_rejects_non_positive_amount(provider: PaymentProvider) -> None:
@@ -389,6 +432,8 @@ def test_contract_create_payment_idempotency_replay(provider: PaymentProvider) -
     assert a1.amount == a2.amount
     assert a1.status == a2.status
     assert a1.tenant_id == a2.tenant_id
+    if isinstance(provider, StripeTestModeProvider):
+        assert a1.attempt_id == a2.attempt_id
 
 
 def test_contract_create_payment_idempotency_conflict(provider: PaymentProvider) -> None:
@@ -415,11 +460,11 @@ def test_contract_get_payment_non_existent(provider: PaymentProvider) -> None:
 
 
 def test_contract_capture_payment_manual_flow(provider_manual_capture: PaymentProvider) -> None:
-    """capture_payment transitions an AUTHORIZED payment attempt to CAPTURED (§41)."""
+    """capture_payment transitions an uncaptured payment attempt to CAPTURED (§41)."""
     attempt = provider_manual_capture.create_payment(
         "tenant_01", "intent_07", Money(6000, "USD"), "idem_cap_1"
     )
-    assert attempt.status == PaymentStatus.AUTHORIZED
+    assert attempt.status == _expected_manual_create_status(provider_manual_capture)
 
     captured = provider_manual_capture.capture_payment("tenant_01", attempt.attempt_id)
     assert captured.status == PaymentStatus.CAPTURED

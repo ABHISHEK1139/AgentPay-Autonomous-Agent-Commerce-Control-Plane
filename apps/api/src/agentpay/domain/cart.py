@@ -210,7 +210,13 @@ class Cart:
     def mark_checked_out(self, now: datetime | None = None) -> Cart:
         if self.status not in (CartStatus.ACTIVE, CartStatus.PROCESSING):
             raise InvalidCommerceError(f"Cannot check out cart in status '{self.status.value}'")
-        return replace(self, status=CartStatus.CHECKED_OUT, updated_at=now or datetime.now(UTC))
+        return replace(
+            self,
+            status=CartStatus.CHECKED_OUT,
+            checkout_claim_id=None,
+            checkout_claimed_at=None,
+            updated_at=now or datetime.now(UTC),
+        )
 
     def abandon(self, now: datetime | None = None) -> Cart:
         if self.status is not CartStatus.ACTIVE:

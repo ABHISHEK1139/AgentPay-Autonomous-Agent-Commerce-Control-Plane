@@ -36,6 +36,7 @@ from agentpay.adapters.protocols.ap2 import (
 )
 from agentpay.adapters.protocols.base import (
     BaseProtocolAdapter,
+    LegacyAcpMultiItemUnsupportedError,
     MalformedPayloadError,
     MandateVerificationError,
     MissingCurrencyError,
@@ -90,6 +91,7 @@ __all__ = [
     "Ap2PaymentRequest",
     "Ap2PaymentResponse",
     "BaseProtocolAdapter",
+    "LegacyAcpMultiItemUnsupportedError",
     "MalformedPayloadError",
     "MandateVerificationError",
     "MissingCurrencyError",

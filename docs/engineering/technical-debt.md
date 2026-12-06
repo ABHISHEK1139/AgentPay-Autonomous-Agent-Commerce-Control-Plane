@@ -66,15 +66,16 @@ resolution is a decision to accept the debt, and should say so explicitly.
 
 ## TD-006 — Two oversized files concentrate change risk
 
-- **Reason:** `apps/api/src/agentpay/api/app.py` (4094 lines, `_dispatch` ~1600 lines over
-  ~30 routes) and `apps/api/src/agentpay/application/use_cases/purchase_flow.py`
-  (3217 lines, 32 methods, four >300-line methods) grew organically. Splitting them in
+- **Reason:** `apps/api/src/agentpay/api/app.py` and
+  `apps/api/src/agentpay/application/use_cases/purchase_flow.py` concentrate route dispatch
+  and four long purchase entrypoints in two modules. Splitting them in
   the same batch as security fixes would have risked swapping one defect for another.
 - **Impact:** every route or financial-pipeline change touches one of two files; review
   and merge risk is the highest in the repository. A second, already-diverged copy of
   the worker runtime (`apps/api/.../workers` vs `apps/worker/agentpay_worker`) and of
   the SDK client (`apps/api/.../client.py` vs `packages/sdk/...`) compounds the risk:
   fixes in one copy do not reach the other.
+- **Owner:** API, application, worker, and SDK maintainers.
 - **Planned resolution:** mechanically split (no behavior change) `app.py` into
   `api/routes/{approvals,carts,checkout,protocols,tools,catalog,emergency,well_known}.py`,
   `api/webhooks/{base,razorpay,stripe}.py`, `api/auth.py`, and `api/test_client.py`;
@@ -84,3 +85,45 @@ resolution is a decision to accept the debt, and should say so explicitly.
   gate verification (`ruff`/`mypy`/`pytest` + adversarial suites).
 - **Status:** **Open** — documented; security fixes are verified first, splits follow
   as separate small mergeable changes (§173).
+
+## TD-007 — Inventory reservations lack durable execution ownership
+
+- **Reason:** ADR-0033 fences execution before resource mutation and provider dispatch, but
+  inventory repositories retain aggregate reserved counts rather than a durable record of
+  each execution's acquired lines. A crash can interrupt a multi-line reservation.
+- **Impact:** recovery cannot safely attribute every reserved unit to that interrupted
+  execution. Such checkouts retain stock and spending allocations for operator review;
+  automatically releasing aggregate quantities could release another checkout's inventory.
+- **Owner:** Payments and inventory maintainers.
+- **Planned resolution:** record a new ADR for tenant/execution/variant-bound reservation
+  identities and atomic, idempotent reserve/release operations. Define transaction boundaries
+  with daily-spend allocation before changing the checkout workflow. Require crash/restart,
+  partial-line, retry, cross-tenant, and concurrent recovery tests on SQLite and PostgreSQL,
+  plus migration and rollback evidence.
+- **Status:** **Open** — bounded untouched-checkout recovery is implemented; automatic recovery
+  of arbitrary partially acquired inventory remains outside that boundary.
+
+## TD-008 — Rolling and monthly spending windows are not implemented
+
+- **Reason:** `SpendingLimits` and the shared daily-spend ledger enforce per-transaction and UTC
+  calendar-day limits. Earlier README claims described rolling 24-hour and monthly limits.
+- **Impact:** a UTC midnight boundary starts a new daily bucket; it does not enforce a rolling
+  24-hour cap. Operators cannot configure a monthly cap through the current model.
+- **Owner:** Policy and payments maintainers.
+- **Planned resolution:** agree on window semantics and record an ADR before extending policy,
+  persistent allocation identities, or public configuration. Test window boundaries, timezone
+  presentation, refunds, concurrent replicas, restart recovery, and migration compatibility.
+- **Status:** **Open** — the README now states the implemented calendar-day behavior.
+
+## TD-009 — Frontend authentication evidence uses HTTP stubs
+
+- **Reason:** the Node.js client contract tests substitute `fetch` responses. They verify request
+  headers and response handling but do not connect a rendered frontend to a running backend.
+- **Impact:** passing web tests alone cannot establish deployed bearer-token validation,
+  cross-tenant UI isolation, or end-to-end approval and emergency-control behavior.
+- **Owner:** Frontend and integration-test maintainers.
+- **Planned resolution:** add a small integration suite using synthetic credentials, the real
+  local HTTP server, and an isolated test database; exercise token expiry, tenant changes,
+  approval visibility, unavailable services, and emergency controls. Keep existing fast contract
+  tests and distinguish this local evidence from deployment validation.
+- **Status:** **Open** — README claims now distinguish stubbed tests from running integration.

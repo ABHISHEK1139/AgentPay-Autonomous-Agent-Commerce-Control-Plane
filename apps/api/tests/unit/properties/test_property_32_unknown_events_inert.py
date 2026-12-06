@@ -55,6 +55,7 @@ def test_property_32_unknown_webhook_events_inert(unmapped_event: str, entity_id
         payment_repo=payment_repo,
         payment_provider=MockPaymentProvider(),
         provider_mapping_repo=mapping_repo,
+        webhook_event_repo=event_repo,
     )
     ingestion = WebhookIngestionService(
         dedup_cache=cache,

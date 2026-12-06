@@ -122,6 +122,26 @@ def create_request_handler(
             with contextlib.suppress(Exception):
                 self.connection.setblocking(True)
 
+        def _reject_request_body(self, status: int, code: str, message: str) -> None:
+            payload = {
+                "error": {
+                    "code": code,
+                    "message": message,
+                    "request_id": self.headers.get("x-request-id", "req_invalid_framing"),
+                }
+            }
+            resp_bytes = json.dumps(payload).encode("utf-8")
+            self.send_response(status)
+            self._send_cors_headers()
+            self._send_security_headers()
+            self.send_header("Content-Type", "application/json")
+            self.send_header("Content-Length", str(len(resp_bytes)))
+            self.send_header("Connection", "close")
+            self.end_headers()
+            self.wfile.write(resp_bytes)
+            self.wfile.flush()
+            self._drain_and_close()
+
         def _handle_request(self, method: str) -> None:
             clean_path = self.path.split("?")[0]
 
@@ -143,12 +163,30 @@ def create_request_handler(
             ):
                 return
 
-            # 3. Read request body if present (§62, B-SRV-01)
-            content_length_str = self.headers.get("Content-Length", "0")
+            # 3. Validate framing before reading (§62, ADR-0024).
+            lengths = self.headers.get_all("Content-Length", [])
+            transfer_encodings = self.headers.get_all("Transfer-Encoding", [])
+            if transfer_encodings:
+                self._reject_request_body(
+                    400 if lengths else 501,
+                    "AMBIGUOUS_REQUEST_FRAMING" if lengths else "UNSUPPORTED_TRANSFER_ENCODING",
+                    "Transfer-Encoding with Content-Length is ambiguous"
+                    if lengths
+                    else "Transfer-Encoding is not supported by the built-in HTTP server",
+                )
+                return
+            if len(lengths) > 1 or (lengths and "," in lengths[0]):
+                self._reject_request_body(
+                    400,
+                    "INVALID_CONTENT_LENGTH",
+                    "Exactly one Content-Length value is permitted",
+                )
+                return
+            content_length_str = lengths[0].strip() if lengths else "0"
             try:
+                if not content_length_str.isascii() or not content_length_str.isdecimal():
+                    raise ValueError("Content-Length must contain ASCII decimal digits")
                 content_length = int(content_length_str)
-                if content_length < 0:
-                    raise ValueError("Negative Content-Length")
             except ValueError:
                 err_resp = {
                     "error": {
@@ -194,7 +232,7 @@ def create_request_handler(
             # Strict Content-Type validation on mutating requests with non-empty body (§12, Feature 17)
             if method in ("POST", "PUT", "PATCH") and content_length > 0:
                 ct = self.headers.get("Content-Type", "").strip().lower()
-                if not ct.startswith("application/json"):
+                if ct.split(";", maxsplit=1)[0].strip() != "application/json":
                     err_resp = {
                         "error": {
                             "code": "UNSUPPORTED_MEDIA_TYPE",
@@ -242,6 +280,14 @@ def create_request_handler(
                     self.wfile.flush()
                     self.close_connection = True
                     self._drain_and_close()
+                    return
+
+                if len(raw_bytes) != content_length:
+                    self._reject_request_body(
+                        400,
+                        "INCOMPLETE_REQUEST_BODY",
+                        "Request body ended before the declared Content-Length",
+                    )
                     return
 
                 try:

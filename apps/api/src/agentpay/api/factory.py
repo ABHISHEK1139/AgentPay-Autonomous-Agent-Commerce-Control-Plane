@@ -26,6 +26,7 @@ from agentpay.adapters.in_memory.commerce_repository import (
     InMemoryProductRepository,
     InMemoryVariantRepository,
 )
+from agentpay.adapters.in_memory.daily_spend_ledger import InMemoryDailySpendLedger
 from agentpay.adapters.in_memory.emergency_pause_store import (
     InMemoryEmergencyPauseStore,
 )
@@ -65,6 +66,7 @@ from agentpay.application.services.abuse_detector import AbuseDetector
 from agentpay.application.services.approval_service import ApprovalService
 from agentpay.application.services.identity_service import AgentAuthorizationService
 from agentpay.application.services.readiness_service import ReadinessService
+from agentpay.application.services.reconciliation_service import PaymentReconciler
 from agentpay.application.use_cases.purchase_flow import PurchaseOrchestrator
 from agentpay.config.config import (
     AppConfig,
@@ -121,6 +123,9 @@ from agentpay.infrastructure.database.repositories.commerce_repository import (
 )
 from agentpay.infrastructure.database.repositories.credential_repository import (
     SqlAlchemyCredentialRepository,
+)
+from agentpay.infrastructure.database.repositories.daily_spend_repository import (
+    SqlAlchemyDailySpendLedger,
 )
 from agentpay.infrastructure.database.repositories.emergency_pause_repository import (
     SqlAlchemyEmergencyPauseRepository,
@@ -478,6 +483,7 @@ def create_app(
     webhook_event_repo: Any
     emergency_pause_store: Any
     provider_mapping_repo: Any
+    daily_spend_ledger: Any
     session_factory: Any | None = None
 
     if cfg.database_url:
@@ -508,6 +514,7 @@ def create_app(
         webhook_event_repo = SqlAlchemyProviderWebhookEventRepository(session_factory)
         emergency_pause_store = SqlAlchemyEmergencyPauseRepository(session_factory)
         provider_mapping_repo = SqlAlchemyProviderTransactionMappingRepository(session_factory)
+        daily_spend_ledger = SqlAlchemyDailySpendLedger(session_factory)
     else:
         tenant_repo = InMemoryTenantRepository()
         agent_repo = InMemoryAgentRepository()
@@ -529,6 +536,7 @@ def create_app(
         webhook_event_repo = InMemoryProviderWebhookEventRepository()
         emergency_pause_store = InMemoryEmergencyPauseStore()
         provider_mapping_repo = InMemoryProviderTransactionMappingRepository()
+        daily_spend_ledger = InMemoryDailySpendLedger()
 
     if secret_provider is None:
         import os
@@ -655,7 +663,11 @@ def create_app(
         agent_repo=agent_repo,
         permissions_repo=perms_repo,
     )
-    approval_service = ApprovalService(approval_repo=approval_repo)
+    approval_service = ApprovalService(
+        approval_repo=approval_repo,
+        pending_ttl_seconds=cfg.approval_ttl_seconds,
+        execution_window_seconds=cfg.approval_execution_window_seconds,
+    )
 
     orchestrator = PurchaseOrchestrator(
         tenant_repo=tenant_repo,
@@ -677,6 +689,7 @@ def create_app(
         idempotency_store=idempotency_store,
         audit_ledger=audit_ledger,
         provider_mapping_repo=provider_mapping_repo,
+        daily_spend_ledger=daily_spend_ledger,
     )
 
     if cfg.seed_demo_data:
@@ -739,8 +752,22 @@ def create_app(
         config=cfg,
     )
 
+    reconciler = PaymentReconciler(
+        payment_provider=payment_provider,
+        payment_repo=payment_repo,
+        order_repo=order_repo,
+        inventory_repo=inventory_repo,
+        audit_ledger=audit_ledger,
+        provider_mapping_repo=provider_mapping_repo,
+        webhook_event_repo=webhook_event_repo,
+        refund_repo=refund_repo,
+        cart_repo=cart_repo,
+        daily_spend_ledger=daily_spend_ledger,
+        idempotency_store=idempotency_store,
+    )
     app = AgentPayApiApp(
         orchestrator=orchestrator,
+        reconciler=reconciler,
         credential_repo=credential_repo,
         rate_limiter=rate_limiter,
         idempotency_store=idempotency_store,

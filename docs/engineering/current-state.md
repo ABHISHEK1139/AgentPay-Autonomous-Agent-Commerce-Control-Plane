@@ -1,7 +1,107 @@
 # Current State
 
-> **Evidence refresh:** 2026-11-25 (Milestone G4). Counts and status below reflect commands
-> actually run in this workspace, not historical README claims.
+## Final ownership and recovery verification — 2026-12-06
+
+The final repository-wide Python run passed: **2503 passed, 7 skipped in 475.14s (0:07:55)**,
+with local PostgreSQL tests enabled. The skips are one existing mock-provider contract case and
+six opt-in live provider/model tests. Ruff format/lint and strict mypy also passed. The results
+  below describe the settled shared implementation; later historical checkpoints are retained as
+dated evidence and do not describe the latest implementation.
+
+Two preceding full runs exposed test-fixture errors rather than a reason to weaken the guards:
+**1 failed, 2459 passed, 7 skipped in 643.70s** used mixed SQL-cart/in-memory execution authorities;
+**2 failed, 2501 passed, 7 skipped in 644.99s** had loaded the new PostgreSQL recovery tests before
+their synthetic ownership timestamps were made stale. The first correction preserves every
+checkout-exclusivity assertion. The second changes only test setup, and the corrected 59-test
+PostgreSQL selection passed. The successful final full rerun used both settled corrections.
+
+- Locked Ruff format: **461 files already formatted**. Ruff lint and security (`S`) rules pass.
+  Strict mypy: **442 source files clean**. Seven test-only optional-value type errors from the
+  first static run were corrected with explicit non-null assertions; no assertion was weakened.
+- PostgreSQL-enabled ownership, refund schema, and migration selection: **59 passed, 0 skipped
+  in 83.74s**. This includes both AUTOCOMMIT engine paths, lock-through-CAS races, ownership
+  retirement, and tenant-bound refund relationships. The initial two new stale-recovery tests
+  used fresh ownership timestamps; the synthetic records now meet the existing stale threshold.
+- Checkout-exclusivity property: **1 test passed**, covering all **7 generated contender counts**
+  in 14.58s. SQL carts now share their execution store's Engine; all assertions are unchanged.
+- Independent final F-67 review: **232 existing tests passed in 131.84s** and **24/24 external
+  memory/SQLite contract probes passed**. The reviewer found no material blocker within that
+  scope. These runs overlap other selections and are not additional unique-test totals.
+- F-65 author handoff: **205 tests passed in 157.87s**, including effective/raw-driver AUTOCOMMIT
+  and transaction-loss cases. F-67 author handoff: **278 focused tests passed**, including
+  **24 authorization/replay cases**. Lead-owned PostgreSQL and final gate evidence are separate.
+- Approval-purpose access correction: eight new cases failed before the fix; the corrected
+  API selection passed **139 tests**. Caller access is checked before stored purpose is compared
+  or restored. A delegated follow-up review was blocked by automatic approval review; no verdict
+  from that blocked review is claimed.
+- All **17 adversarial harnesses** from `Makefile` passed, as did **34 web contract tests** and
+  **27 ephemeral local TCP HTTP checks**. Web client transports are stubbed; the TCP harness
+  uses a running local server and mock payments. These do not establish live-provider behavior.
+- Final web production build: `npm run build` in `apps/web` passed TypeScript checking and Vite
+  compilation (**53 modules**, build phase **9.81s**) using the copied local esbuild executable.
+- After updating final counts and finding statuses, the governance, blueprint-count and model-budget
+  documentation selection passed **25 tests in 1.00s**. Its first run caught a removed limitations
+  reference in the F-45 row (**1 failed, 24 passed**); the reference was restored and no test changed.
+- CycloneDX **1.7 SBOM (59 components)** and SLSA **1.2** provenance generation/verification passed.
+  The pinned `pip-audit==2.10.1` check of exported locked runtime/optional dependencies reported
+  **no known vulnerabilities**. A location-only scan reviewed **216 changed text files** and
+  found five synthetic test-fixture candidates; this is limited evidence, not a full secret scan.
+
+F-65/F-67 use durable tenant/key ownership with owner-fenced `CLAIMED`, `EFFECTS_STARTED`,
+`DISPATCH_STARTED`, `FINISHED`, and `CANCELLED` phases (ADR-0033, migration `0016`). Both workers
+sweep bounded stale ownership records, retiring only demonstrably untouched executions. Fresh
+authorization precedes key acquisition; completed replay validates the canonical request.
+Guarded SQL cart claims require the identical Engine and a verified actual transaction. Missing
+results after effects begin, ambiguous dispatch/refund outcomes, and unprovable partial inventory
+effects remain fenced for reconciliation. A missing payment row or elapsed TTL never authorizes
+another submission. Refund ORM tenant binding matches migration `0001` (ADR-0034).
+
+Reproduce the PostgreSQL selection with a synthetic local database:
+
+```powershell
+$env:AGENTPAY_REQUIRE_POSTGRES_TESTS='1'
+$env:POSTGRES_TEST_URL='postgresql://agentpay:agentpay_local_only@127.0.0.1:5432/agentpay_migration_test'
+$env:AGENTPAY_TEST_POSTGRES_URL=$env:POSTGRES_TEST_URL
+uv run pytest -q --tb=short apps/api/tests/integration/test_execution_ownership_postgres.py apps/api/tests/integration/test_refund_tenant_schema.py apps/api/tests/migrations/test_migration_0016.py apps/api/tests/unit/test_database_migrations.py
+```
+
+This run used Python 3.12.10 and the existing UV environment under the approved OpenCode temporary
+directory. Ruff used the copied locked-version executable with `--no-cache` because of normal
+tool/cache path access errors. Earlier local PostgreSQL/Redis and provider/model experiments are
+historical evidence; no live Stripe/Razorpay call, deployed recovery, hosted CI rerun, or external
+security assessment is claimed for this refresh. The repository now has **29 relational tables**,
+**55 OpenAPI path templates**, and **57 operations**. TD-006–TD-009 record remaining module/runtime
+consolidation, durable inventory ownership, budget windows, and running frontend/backend tests.
+
+## Historical worker checkpoint — 2026-12-06
+
+This checkpoint preceded the ownership/recovery and final review corrections above.
+`uv run pytest -q --tb=short` passed **2007 tests, 8 skipped in 259.13s** after the delayed-claim
+guard and F-99 cap validation correction, before the final provider-boundary guard. The expanded
+retry, worker, migration, and runtime-parity suite passed **116 tests**. The final provider-boundary,
+recovery, and parity selection passed **100 tests**; independent review passed **126 focused tests**.
+Skips in the prior full run remain
+one mock contract case, six opt-in live tests, and one PostgreSQL integration test whose local
+connection timed out. No live Stripe or Razorpay requests were made.
+
+`uv run mypy` passed across **428 source files**; locked Ruff lint and format checks passed across
+**447 files**. Ruff ran with `--no-cache` using the previously copied locked-version executable
+under the approved OpenCode temporary directory because the normal cache/tool path had access
+errors. `git diff --check` passed. The UV environment was the existing external evidence environment.
+
+Database-configured CLI workers persist reconciliation budgets/backoff in `reconciliation_retries`
+(migration `0015`); claims reserve a slot before polling and fence late completions. Tests cover
+worker/engine recreation, crashes, concurrent claims, timezone offsets, fresh per-payment leases,
+claims expired during storage waits, integer-only retry caps, lease expiry during actual-reconciler
+payment reload/provider-ID setup, tenant isolation, storage failures, and additive migration
+round-trip. Both runtimes keep observing
+`AUTHORIZED` until capture/failure within the same bounded budget. Defaults for custom/local
+workers remain in-memory. ADR-0032 and the payment-timeout runbook describe retention, exhausted
+budgets, and operational limits. F-65 stale checkout recovery and F-67 concurrent idempotency were
+still open at this checkpoint. These earlier SQLite results did not verify live PostgreSQL behavior.
+
+> **Historical evidence:** 2026-11-25 (Milestone G4). The table below is the component map;
+> final verification counts are recorded at the top of this file.
 
 Verified on this machine (Windows, PowerShell 5.1) with Python 3.12.10, Node v24.14.0, npm 11.9.0, uv 0.12.22,
 ruff 0.16.10, mypy 2.4.0, pytest 9.1.1, hypothesis 6.168.5.
@@ -34,7 +134,7 @@ ruff 0.16.10, mypy 2.4.0, pytest 9.1.1, hypothesis 6.168.5.
 | Developer SDK | implemented | Thin typed Python client (`from agentpay import AgentPay`, §109) |
 | Web Control Center | implemented | `apps/web/`: 10-step inspectable pipeline, live API client integration (§14, §21, §66, §67), fail-closed approval grant→execute round-trip (§66), kill switch UI (§67), ARIA accessibility & keyboard navigation (§121) |
 | Ports & Adapters | implemented | Thread-safe in-memory repositories, `StripeTestModeProvider`, `RazorpaySandboxProvider`, `MockPaymentProvider`, `WebhookIngestionService` with raw-byte HMAC-SHA256 & replay locks, `JEVDecisionEngine`, `MockDecisionEngine` |
-| Relational Persistence (§49) | implemented | SQLAlchemy 2.0 models and tenant-scoped repositories (`infrastructure/database/`), Alembic migrations `0001_initial_schema` … `0009_shared_state_and_protocol_sessions`, verified on SQLite and offline SQL DDL generation (opt-in PostgreSQL round-trip in `test_round_trip_with_data.py`) |
+| Relational Persistence (§49) | implemented | SQLAlchemy 2.0 models and tenant-scoped repositories (`infrastructure/database/`), 29 relational tables, Alembic migrations `0001_initial_schema` … `0016_execution_ownership`, SQLite and isolated local PostgreSQL ownership/schema/migration evidence recorded above |
 | HTTP API, Webhooks & Serving | implemented | `RouteTable` + complete OpenAPI 3.2.0 (`docs/api/openapi.json`), `AsgiServingApp` (concurrency limit 503, read timeout 408, graceful lifespan), `ReadinessService` (`GET /api/v1/ready` and `GET /ready`), `Dockerfile`, `agentpay migrate`, `FileMountSecretProvider`, agent cart & checkout endpoints, HMAC-SHA256 webhooks (`POST /api/v1/webhooks/{generic,razorpay,stripe}`), Kill switch (`POST /api/v1/emergency/pause`), least-privilege `ApiTestClient` |
 | Operational Runbooks | implemented | All named runbooks in `docs/runbooks/` plus `docs/operations/production-serving.md` and `scripts/restore_drill.py` (§133) |
 | Engineering Journal | implemented | `docs/engineering/experiments.md`, `gap-register.md`, `gap-closure-report.md` (§87) |
@@ -79,10 +179,10 @@ Note on Docker:
 - All **17/17 adversarial scripts** in `Makefile`/`.github/workflows/ci.yml` pass (`exit 0`).
 - Docker Desktop Linux Engine daemon was stopped on this host during verification (`docker info` exited 1: `failed to connect to the docker API at npipe:////./pipe/dockerDesktopLinuxEngine`), so live `docker build` and PostgreSQL container restore drills were not re-executed in this pass (`docker compose config --quiet` exited 0).
 
-The skipped tests in the default `uv run pytest` run are explicitly opt-in checks:
+The eight skips in that historical run were:
 1 contract skip (`test_payment_provider_contract.py:380` — `MockPaymentProvider` does not validate positive minor units),
 6 live opt-in skips (`apps/api/tests/live/` when `AGENTPAY_RUN_LIVE=1` is unset), and
-1 PostgreSQL opt-in skip (`test_round_trip_with_data.py` when `AGENTPAY_TEST_POSTGRES_URL` is unavailable).
+1 unavailable-PostgreSQL skip (`test_round_trip_with_data.py`).
 
 ## Environment constraints
 

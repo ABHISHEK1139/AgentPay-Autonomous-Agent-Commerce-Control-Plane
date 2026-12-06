@@ -14,6 +14,7 @@ from enum import StrEnum
 
 from agentpay.domain.errors import (
     ApprovalBindingMismatchError,
+    ApprovalExpiredError,
     InvalidApprovalError,
     InvalidApprovalTransitionError,
 )
@@ -170,6 +171,9 @@ class Approval:
     approver_id: str | None = None
     decided_at: datetime | None = None
     reason: str | None = None
+    expires_at: datetime | None = None
+    execution_expires_at: datetime | None = None
+    intent_purpose: str | None = None
 
     def __post_init__(self) -> None:
         strings: tuple[tuple[str, object], ...] = (
@@ -187,6 +191,12 @@ class Approval:
         if self.binding.tenant_id != self.tenant_id:
             raise InvalidApprovalError("binding tenant_id must match approval tenant_id")
 
+        purpose_obj: object = self.intent_purpose
+        if purpose_obj is not None and (
+            not isinstance(purpose_obj, str) or not purpose_obj.strip()
+        ):
+            raise InvalidApprovalError("intent_purpose must be a non-empty string when provided")
+
         if self.requested_at.tzinfo is None or self.requested_at.utcoffset() is None:
             raise InvalidApprovalError("requested_at must be timezone-aware (UTC)")
 
@@ -194,6 +204,11 @@ class Approval:
             self.decided_at.tzinfo is None or self.decided_at.utcoffset() is None
         ):
             raise InvalidApprovalError("decided_at must be timezone-aware (UTC)")
+
+        for field_name in ("expires_at", "execution_expires_at"):
+            value = getattr(self, field_name)
+            if value is not None and (value.tzinfo is None or value.utcoffset() is None):
+                raise InvalidApprovalError(f"{field_name} must be timezone-aware (UTC)")
 
     @property
     def is_pending(self) -> bool:
@@ -217,6 +232,8 @@ class Approval:
             raise InvalidApprovalError("approver_id must be a non-empty string")
 
         now = decided_at or datetime.now(UTC)
+        if self.expires_at is not None and now >= self.expires_at:
+            raise ApprovalExpiredError("Approval decision window has expired")
         return Approval(
             approval_id=self.approval_id,
             tenant_id=self.tenant_id,
@@ -226,6 +243,9 @@ class Approval:
             approver_id=approver_id,
             decided_at=now,
             reason=self.reason,
+            expires_at=self.expires_at,
+            execution_expires_at=self.execution_expires_at,
+            intent_purpose=self.intent_purpose,
         )
 
     def reject(self, approver_id: str, reason: str, decided_at: datetime | None = None) -> Approval:
@@ -242,6 +262,8 @@ class Approval:
             raise InvalidApprovalError("rejection reason must be a non-empty string")
 
         now = decided_at or datetime.now(UTC)
+        if self.expires_at is not None and now >= self.expires_at:
+            raise ApprovalExpiredError("Approval decision window has expired")
         return Approval(
             approval_id=self.approval_id,
             tenant_id=self.tenant_id,
@@ -251,6 +273,9 @@ class Approval:
             approver_id=approver_id,
             decided_at=now,
             reason=reason,
+            expires_at=self.expires_at,
+            execution_expires_at=self.execution_expires_at,
+            intent_purpose=self.intent_purpose,
         )
 
     def cancel(self, decided_at: datetime | None = None) -> Approval:
@@ -268,12 +293,15 @@ class Approval:
             approver_id=self.approver_id,
             decided_at=now,
             reason="Cancelled by requester or system",
+            expires_at=self.expires_at,
+            execution_expires_at=self.execution_expires_at,
+            intent_purpose=self.intent_purpose,
         )
 
     def expire(self, decided_at: datetime | None = None) -> Approval:
-        if self.status is not ApprovalStatus.PENDING:
+        if self.status not in (ApprovalStatus.PENDING, ApprovalStatus.APPROVED):
             raise InvalidApprovalTransitionError(
-                f"Cannot expire from status '{self.status.value}'; must be PENDING"
+                f"Cannot expire from status '{self.status.value}'; must be PENDING or APPROVED"
             )
         now = decided_at or datetime.now(UTC)
         return Approval(
@@ -285,6 +313,9 @@ class Approval:
             approver_id=self.approver_id,
             decided_at=now,
             reason="Approval window expired",
+            expires_at=self.expires_at,
+            execution_expires_at=self.execution_expires_at,
+            intent_purpose=self.intent_purpose,
         )
 
     def consume(self, consumed_at: datetime | None = None) -> Approval:
@@ -293,6 +324,8 @@ class Approval:
                 f"Cannot consume approval with status '{self.status.value}'; must be APPROVED"
             )
         now = consumed_at or datetime.now(UTC)
+        if self.execution_expires_at is not None and now >= self.execution_expires_at:
+            raise ApprovalExpiredError("Approval execution window has expired")
         return Approval(
             approval_id=self.approval_id,
             tenant_id=self.tenant_id,
@@ -302,6 +335,9 @@ class Approval:
             approver_id=self.approver_id,
             decided_at=self.decided_at or now,
             reason=self.reason,
+            expires_at=self.expires_at,
+            execution_expires_at=self.execution_expires_at,
+            intent_purpose=self.intent_purpose,
         )
 
 

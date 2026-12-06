@@ -150,6 +150,7 @@ def test_worker_runtime_signature_and_execution_parity() -> None:
             "outbox_failed": 0,
             "reconciled_payments": 1,
             "expired_approvals": 1,
+            "recovered_checkouts": 0,
         }
     )
     assert events_a == events_b == ["evt_parity_01"]

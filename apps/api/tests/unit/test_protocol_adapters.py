@@ -22,6 +22,7 @@ from test_purchase_flow import setup_orchestrator
 from agentpay.adapters.protocols import (
     ACPAdapter,
     AP2Adapter,
+    LegacyAcpMultiItemUnsupportedError,
     MalformedPayloadError,
     UAPAdapter,
     UnsupportedActionError,
@@ -149,10 +150,17 @@ def test_acp_adapter_multi_item_and_currency_validation() -> None:
         },
     }
     req = adapter.parse_payload(raw_payload)
-    action, _meta = adapter.to_action_request(req)
-    # Total = 1000*2 + 2000*3 = 8000
-    assert action.amount is not None
-    assert action.amount.minor_units == 8000
+    # Parsing still accepts and validates every item (quantities and shared currency).
+    assert len(req.items) == 2
+    # F-53 correction (design.md, "Existing-test corrections"): this test previously
+    # asserted that translation succeeded with an 8000 total. Execution then charged that
+    # total while ordering only the first line, so the price check always failed with a
+    # misleading conflict. Legacy translation now rejects multi-item carts before execution
+    # with a specific code that points to ACP checkout sessions.
+    with pytest.raises(LegacyAcpMultiItemUnsupportedError) as raised:
+        adapter.to_action_request(req)
+    assert raised.value.code == "ACP_LEGACY_MULTI_ITEM_UNSUPPORTED"
+    assert raised.value.details["item_count"] == 2
 
     # Currency mismatch test
     raw_mixed_currency = {

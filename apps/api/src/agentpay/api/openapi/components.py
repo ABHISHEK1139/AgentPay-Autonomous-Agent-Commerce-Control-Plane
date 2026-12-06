@@ -382,6 +382,7 @@ COMPONENTS_SCHEMAS: Final[dict[str, Any]] = {
             "action": {"type": "object", "additionalProperties": True},
             "amount": {"$ref": "#/components/schemas/Money"},
             "merchant_id": {"type": "string"},
+            "intent_purpose": {"type": ["string", "null"]},
             "binding": {"type": "object", "additionalProperties": True},
         },
         "additionalProperties": True,
@@ -407,6 +408,7 @@ COMPONENTS_SCHEMAS: Final[dict[str, Any]] = {
         "type": "object",
         "properties": {
             "idempotency_key": {"type": "string"},
+            "intent_purpose": {"type": "string"},
         },
         "additionalProperties": True,
     },

@@ -14,6 +14,7 @@ from __future__ import annotations
 
 import hashlib
 import hmac
+import http.client
 import json
 import threading
 import time
@@ -32,8 +33,13 @@ from agentpay.domain.currencies import CurrencyRegistry
 from agentpay.domain.errors import InvalidPaymentError
 from agentpay.domain.money import Money
 from agentpay.domain.payments import PaymentAttempt, PaymentStatus, Refund
-from agentpay.infrastructure.resilience.retry import RetryPolicy
-from agentpay.security.ssrf import SSRFConfig, inject_traceparent_header, validate_outbound_url
+from agentpay.infrastructure.resilience.retry import RetryExhaustedError, RetryPolicy
+from agentpay.security.ssrf import (
+    SSRFConfig,
+    inject_traceparent_header,
+    open_pinned_connection,
+    validate_outbound_url,
+)
 
 
 class StripeTestModeCredentialError(InvalidPaymentError):
@@ -129,6 +135,8 @@ class StripeTestModeProvider(PaymentProvider):
         self.resolve_dns = resolve_dns
         self._retry_policy = retry_policy or RetryPolicy(max_retries=3)
         self._attempt_to_pi_map: dict[str, str] = {}
+        self._attempt_context: dict[str, PaymentAttempt] = {}
+        self._idempotency_attempt_map: dict[tuple[str, str], str] = {}
         self._lock = threading.Lock()
         self._validate_credentials()
 
@@ -171,9 +179,9 @@ class StripeTestModeProvider(PaymentProvider):
         """Execute validated HTTP request through SSRF filter and RetryPolicy."""
         url = f"{self.base_url.rstrip('/')}/{path.lstrip('/')}"
 
-        # Pre-flight SSRF validation
+        target = None
         if self._transport is None:
-            validate_outbound_url(url, config=SSRFConfig(resolve_dns=self.resolve_dns))
+            target = validate_outbound_url(url, config=SSRFConfig(resolve_dns=self.resolve_dns))
 
         body_bytes: bytes | None = None
         if payload is not None:
@@ -203,15 +211,53 @@ class StripeTestModeProvider(PaymentProvider):
                 if self._transport is not None:
                     status_code, resp_bytes, _ = self._transport(req)
                 else:
-                    with urllib.request.urlopen(req, timeout=self.read_timeout_seconds) as resp:  # noqa: S310
-                        status_code = getattr(resp, "status", 200)
-                        resp_bytes = resp.read()
+                    if target is None or target.pinned_ip is None:
+                        raise InvalidPaymentError("Stripe target has no validated pinned address")
+                    connection = open_pinned_connection(
+                        target, timeout=self.connect_timeout_seconds
+                    )
+                    try:
+                        connection.connect()
+                        if connection.sock is None:
+                            raise InvalidPaymentError("Stripe connection was not established")
+                        connection.sock.settimeout(self.read_timeout_seconds)
+                        # HTTP authority remains the validated host, not the pinned TCP address.
+                        host = f"[{target.host}]" if ":" in target.host else target.host
+                        if (target.scheme, target.port) not in (("http", 80), ("https", 443)):
+                            host = f"{host}:{target.port}"
+                        connection.request(
+                            method,
+                            target.path_with_query,
+                            body=body_bytes,
+                            headers={**req_headers, "Host": host},
+                        )
+                        response = connection.getresponse()
+                        status_code = response.status
+                        if 300 <= status_code < 400:
+                            raise InvalidPaymentError(
+                                f"Stripe API redirect is not permitted (HTTP {status_code})"
+                            )
+                        resp_bytes = response.read()
+                    finally:
+                        connection.close()
 
-                parsed = json.loads(resp_bytes.decode("utf-8")) if resp_bytes else {}
+                try:
+                    parsed = json.loads(resp_bytes.decode("utf-8")) if resp_bytes else {}
+                except (json.JSONDecodeError, UnicodeDecodeError) as decode_err:
+                    if status_code < 400:
+                        raise InvalidPaymentError(
+                            "Stripe returned an invalid JSON response"
+                        ) from decode_err
+                    parsed = {}
                 if not isinstance(parsed, dict):
                     parsed = {"data": parsed}
                 if status_code >= 400:
-                    err_desc = parsed.get("error", {}).get("message") or str(parsed)
+                    error_obj = parsed.get("error")
+                    err_desc = (
+                        (error_obj.get("message") if isinstance(error_obj, dict) else None)
+                        or str(parsed)
+                        or f"HTTP {status_code}"
+                    )
                     safe_msg = str(err_desc).replace(self.api_key, "[REDACTED]")
                     raise InvalidPaymentError(f"Stripe API error HTTP {status_code}: {safe_msg}")
                 return status_code, parsed
@@ -230,12 +276,19 @@ class StripeTestModeProvider(PaymentProvider):
                 ) from http_err
 
             except TimeoutError as timeout_err:
+                if is_idempotent:
+                    raise
                 raise InvalidPaymentError(
                     "Gateway timeout connecting to Stripe test mode"
                 ) from timeout_err
 
+            except http.client.HTTPException as http_err:
+                raise InvalidPaymentError("Stripe returned an invalid HTTP response") from http_err
+
             except urllib.error.URLError as url_err:
                 reason = getattr(url_err, "reason", None)
+                if is_idempotent and isinstance(reason, (TimeoutError, ConnectionError, OSError)):
+                    raise reason from url_err
                 if isinstance(reason, TimeoutError) or "timed out" in str(url_err).lower():
                     raise InvalidPaymentError(
                         "Gateway timeout connecting to Stripe test mode"
@@ -244,8 +297,25 @@ class StripeTestModeProvider(PaymentProvider):
                     f"Stripe network communication error: {url_err}"
                 ) from url_err
 
+            except OSError as network_err:
+                if is_idempotent:
+                    raise
+                raise InvalidPaymentError(
+                    f"Stripe network communication error: {network_err}"
+                ) from network_err
+
         # Financial operations are marked non-retryable in RetryPolicy (is_idempotent=False)
-        return self._retry_policy.call(_do_call, is_idempotent=is_idempotent)
+        try:
+            return self._retry_policy.call(_do_call, is_idempotent=is_idempotent)
+        except RetryExhaustedError as retry_err:
+            last_error = retry_err.last_error
+            if isinstance(last_error, TimeoutError) or "timed out" in str(last_error).lower():
+                raise InvalidPaymentError(
+                    "Gateway timeout connecting to Stripe test mode"
+                ) from retry_err
+            raise InvalidPaymentError(
+                f"Stripe network communication error: {last_error}"
+            ) from retry_err
 
     def create_payment(
         self,
@@ -262,7 +332,14 @@ class StripeTestModeProvider(PaymentProvider):
         CurrencyRegistry.get(amount.currency)
 
         derived_idem = derive_stripe_idempotency_key(tenant_id, idempotency_key)
-        attempt_id = f"pay_{uuid.uuid4().hex[:16]}"
+        idempotency_scope = (tenant_id, idempotency_key)
+        with self._lock:
+            attempt_id = self._idempotency_attempt_map.get(idempotency_scope)
+            if attempt_id is None:
+                attempt_id = f"pay_{uuid.uuid4().hex[:16]}"
+                # Retain identity before the network call so same-process retries after
+                # an ambiguous timeout send the same attempt identity to Stripe.
+                self._idempotency_attempt_map[idempotency_scope] = attempt_id
 
         payload: dict[str, Any] = {
             "amount": amount.minor_units,
@@ -308,16 +385,56 @@ class StripeTestModeProvider(PaymentProvider):
         if not provider_pi_id or not isinstance(provider_pi_id, str):
             raise InvalidPaymentError("Stripe API response missing payment_intent id")
 
-        resp_meta = data.get("metadata", {})
-        if isinstance(resp_meta, dict):
-            actual_attempt_id = str(resp_meta.get("attempt_id") or attempt_id)
-        else:
-            actual_attempt_id = attempt_id
+        returned_amount = data.get("amount")
+        if (
+            isinstance(returned_amount, bool)
+            or not isinstance(returned_amount, int)
+            or returned_amount != amount.minor_units
+        ):
+            raise InvalidPaymentError("Stripe PaymentIntent amount does not match request")
+        returned_currency = data.get("currency")
+        if (
+            not isinstance(returned_currency, str)
+            or returned_currency.strip().upper() != amount.currency
+        ):
+            raise InvalidPaymentError("Stripe PaymentIntent currency does not match request")
+        if data.get("livemode") is not False:
+            raise InvalidPaymentError(
+                "Stripe test-mode provider received a missing or non-test-mode PaymentIntent"
+            )
+
+        resp_meta = data.get("metadata")
+        if not isinstance(resp_meta, dict):
+            raise InvalidPaymentError("Stripe PaymentIntent response is missing metadata")
+        for field, expected in (
+            ("tenant_id", tenant_id),
+            ("intent_id", intent_id),
+            ("idempotency_key", idempotency_key),
+        ):
+            value = resp_meta.get(field)
+            if not isinstance(value, str) or value != expected:
+                raise InvalidPaymentError(f"Stripe PaymentIntent {field} does not match request")
+        actual_attempt_id = resp_meta.get("attempt_id")
+        if not isinstance(actual_attempt_id, str) or actual_attempt_id != attempt_id:
+            raise InvalidPaymentError(
+                "Stripe PaymentIntent response attempt identity does not match request"
+            )
+
+        raw_status = data.get("status", "")
+        if raw_status == "succeeded":
+            amount_received = data.get("amount_received")
+            if (
+                isinstance(amount_received, bool)
+                or not isinstance(amount_received, int)
+                or amount_received != amount.minor_units
+            ):
+                raise InvalidPaymentError(
+                    "Stripe PaymentIntent captured amount does not match request"
+                )
 
         with self._lock:
             self._attempt_to_pi_map[actual_attempt_id] = provider_pi_id
 
-        raw_status = data.get("status", "")
         if raw_status == "succeeded":
             status = PaymentStatus.CAPTURED
         elif raw_status == "requires_capture":
@@ -330,15 +447,13 @@ class StripeTestModeProvider(PaymentProvider):
             "requires_action",
             "processing",
         ):
-            status = (
-                PaymentStatus.AUTHORIZED
-                if (self.auto_capture and not self.confirm_on_create)
-                else PaymentStatus.PENDING
-            )
+            # Configuration controls the request, not whether Stripe has actually
+            # authorized it. Only requires_capture is authorization evidence.
+            status = PaymentStatus.PENDING
         else:
             status = PaymentStatus.PENDING
 
-        return PaymentAttempt(
+        attempt = PaymentAttempt(
             attempt_id=actual_attempt_id,
             intent_id=intent_id,
             tenant_id=tenant_id,
@@ -349,47 +464,107 @@ class StripeTestModeProvider(PaymentProvider):
             provider_payment_id=provider_pi_id,
             failure_reason=None,
         )
+        with self._lock:
+            self._attempt_context[actual_attempt_id] = attempt
+        return attempt
+
+    def register_provider_payment_id(self, attempt_id: str, provider_payment_id: str) -> None:
+        """Restore the provider ID mapping for an attempt loaded from durable storage."""
+        if attempt_id and provider_payment_id:
+            with self._lock:
+                self._attempt_to_pi_map[attempt_id] = provider_payment_id
 
     def get_payment(self, tenant_id: str, attempt_id: str) -> PaymentAttempt:
         """Fetch PaymentIntent status from Stripe for reconciliation (§43)."""
         with self._lock:
             pi_id = self._attempt_to_pi_map.get(attempt_id, attempt_id)
+            known_context = self._attempt_context.get(attempt_id)
+        if known_context is not None and known_context.tenant_id != tenant_id:
+            raise InvalidPaymentError(
+                f"Payment attempt '{attempt_id}' belongs to tenant "
+                f"'{known_context.tenant_id}', not '{tenant_id}'"
+            )
         target_path = f"/payment_intents/{pi_id}"
 
         try:
             _, data = self._request("GET", target_path, is_idempotent=True)
         except InvalidPaymentError as exc:
             if "timeout" in str(exc).lower():
-                return PaymentAttempt(
-                    attempt_id=attempt_id,
-                    intent_id=f"intent_{attempt_id}",
-                    tenant_id=tenant_id,
-                    amount=Money(0, "USD"),
-                    status=PaymentStatus.UNKNOWN,
-                    idempotency_key=f"idem_{attempt_id}",
-                    provider="stripe",
-                    provider_payment_id=pi_id,
-                    failure_reason="Gateway timeout; reconciliation required",
-                )
+                with self._lock:
+                    context = self._attempt_context.get(attempt_id)
+                if context is not None:
+                    if context.tenant_id != tenant_id:
+                        raise InvalidPaymentError(
+                            f"Payment attempt '{attempt_id}' belongs to tenant "
+                            f"'{context.tenant_id}', not '{tenant_id}'"
+                        ) from exc
+                    if context.can_transition_to(PaymentStatus.UNKNOWN):
+                        return context.transition_to(
+                            PaymentStatus.UNKNOWN,
+                            failure_reason="Gateway timeout; reconciliation required",
+                            provider_payment_id=pi_id,
+                        )
+                    return context
+                raise InvalidPaymentError(
+                    "Stripe payment context is unavailable after timeout; reconciliation required"
+                ) from exc
             raise
 
-        metadata = data.get("metadata", {})
+        metadata = data.get("metadata")
         if not isinstance(metadata, dict):
-            metadata = {}
-        intent_id = str(metadata.get("intent_id") or f"intent_{attempt_id}")
-        idem_key = str(metadata.get("idempotency_key") or f"idem_{attempt_id}")
-        currency = str(data.get("currency") or "usd").upper()
-        amount_minor = int(data.get("amount") or 0)
-        noted_tenant = str(metadata.get("tenant_id") or "").strip()
-        record_tenant = noted_tenant if noted_tenant else tenant_id
-
+            raise InvalidPaymentError("Stripe payment response is missing metadata")
+        returned_pi_id = data.get("id")
+        if not isinstance(returned_pi_id, str) or returned_pi_id != pi_id:
+            raise InvalidPaymentError("Stripe returned a mismatched payment intent ID")
+        raw_tenant = metadata.get("tenant_id")
+        if not isinstance(raw_tenant, str) or not raw_tenant.strip():
+            raise InvalidPaymentError("Stripe payment response is missing tenant identity")
+        record_tenant = raw_tenant.strip()
         if record_tenant != tenant_id:
             raise InvalidPaymentError(
                 f"Payment attempt '{attempt_id}' belongs to tenant '{record_tenant}', not '{tenant_id}'"
             )
+        intent_id_raw = metadata.get("intent_id")
+        idem_key_raw = metadata.get("idempotency_key")
+        if not isinstance(intent_id_raw, str) or not intent_id_raw.strip():
+            raise InvalidPaymentError("Stripe payment response is missing intent identity")
+        if not isinstance(idem_key_raw, str) or not idem_key_raw.strip():
+            raise InvalidPaymentError("Stripe payment response is missing idempotency identity")
+        intent_id = intent_id_raw
+        idem_key = idem_key_raw
+        response_attempt_id = metadata.get("attempt_id")
+        if response_attempt_id != attempt_id:
+            raise InvalidPaymentError(
+                "Stripe payment response attempt identity does not match request"
+            )
+        currency_raw = data.get("currency")
+        if not isinstance(currency_raw, str) or not currency_raw.strip():
+            raise InvalidPaymentError("Stripe payment response is missing a valid currency")
+        currency = currency_raw.strip().upper()
+        amount_raw = data.get("amount")
+        if isinstance(amount_raw, bool) or not isinstance(amount_raw, int) or amount_raw <= 0:
+            raise InvalidPaymentError("Stripe payment response is missing a valid amount")
+        amount_minor = amount_raw
+        if data.get("livemode") is not False:
+            raise InvalidPaymentError("Stripe test-mode provider received non-test-mode payment")
+        if known_context is not None and (
+            known_context.intent_id != intent_id
+            or known_context.idempotency_key != idem_key
+            or known_context.amount != Money(amount_minor, currency)
+        ):
+            raise InvalidPaymentError(
+                "Stripe payment response does not match stored attempt identity or amount"
+            )
 
         raw_status = data.get("status", "")
         if raw_status == "succeeded":
+            amount_received = data.get("amount_received")
+            if (
+                isinstance(amount_received, bool)
+                or not isinstance(amount_received, int)
+                or amount_received != amount_minor
+            ):
+                raise InvalidPaymentError("Stripe payment response has an invalid captured amount")
             status = PaymentStatus.CAPTURED
         elif raw_status == "requires_capture":
             status = PaymentStatus.AUTHORIZED
@@ -403,7 +578,7 @@ class StripeTestModeProvider(PaymentProvider):
         if isinstance(last_err, dict):
             failure_msg = last_err.get("message")
 
-        return PaymentAttempt(
+        refreshed = PaymentAttempt(
             attempt_id=attempt_id,
             intent_id=intent_id,
             tenant_id=record_tenant,
@@ -414,6 +589,10 @@ class StripeTestModeProvider(PaymentProvider):
             provider_payment_id=data.get("id"),
             failure_reason=failure_msg,
         )
+        with self._lock:
+            self._attempt_to_pi_map[attempt_id] = returned_pi_id
+            self._attempt_context[attempt_id] = refreshed
+        return refreshed
 
     def capture_payment(self, tenant_id: str, attempt_id: str) -> PaymentAttempt:
         """Capture an authorized Stripe PaymentIntent (§41)."""
@@ -435,14 +614,62 @@ class StripeTestModeProvider(PaymentProvider):
         payload = {"amount_to_capture": attempt.amount.minor_units}
         derived_idem = derive_stripe_idempotency_key(tenant_id, f"capture_{attempt_id}")
 
-        _, _ = self._request(
+        _, data = self._request(
             "POST",
             target_path,
             payload,
             idempotency_key=derived_idem,
             is_idempotent=False,
         )
-        return attempt.transition_to(PaymentStatus.CAPTURED)
+        returned_pi_id = data.get("id")
+        if not isinstance(returned_pi_id, str) or returned_pi_id != pi_id:
+            raise InvalidPaymentError("Stripe capture returned a mismatched payment intent ID")
+        if data.get("status") != "succeeded":
+            raise InvalidPaymentError("Stripe capture response status is not succeeded")
+        if data.get("livemode") is not False:
+            raise InvalidPaymentError("Stripe capture response is missing test-mode evidence")
+
+        returned_currency = data.get("currency")
+        if (
+            not isinstance(returned_currency, str)
+            or returned_currency.strip().upper() != attempt.amount.currency
+        ):
+            raise InvalidPaymentError("Stripe capture currency does not match payment currency")
+
+        returned_amount = data.get("amount")
+        if (
+            isinstance(returned_amount, bool)
+            or not isinstance(returned_amount, int)
+            or returned_amount != attempt.amount.minor_units
+        ):
+            raise InvalidPaymentError("Stripe capture amount does not match payment amount")
+
+        amount_received = data.get("amount_received")
+        if (
+            isinstance(amount_received, bool)
+            or not isinstance(amount_received, int)
+            or amount_received != attempt.amount.minor_units
+        ):
+            raise InvalidPaymentError("Stripe capture response has an invalid captured amount")
+
+        metadata = data.get("metadata")
+        if not isinstance(metadata, dict):
+            raise InvalidPaymentError("Stripe capture response is missing metadata")
+        if metadata.get("tenant_id") != tenant_id:
+            raise InvalidPaymentError("Stripe capture response tenant does not match request")
+        if metadata.get("attempt_id") != attempt_id:
+            raise InvalidPaymentError("Stripe capture response attempt does not match request")
+        if metadata.get("intent_id") != attempt.intent_id:
+            raise InvalidPaymentError("Stripe capture response intent does not match request")
+        if metadata.get("idempotency_key") != attempt.idempotency_key:
+            raise InvalidPaymentError(
+                "Stripe capture response idempotency key does not match request"
+            )
+
+        captured = attempt.transition_to(PaymentStatus.CAPTURED, provider_payment_id=returned_pi_id)
+        with self._lock:
+            self._attempt_context[attempt_id] = captured
+        return captured
 
     def refund(
         self,
@@ -459,6 +686,11 @@ class StripeTestModeProvider(PaymentProvider):
         if attempt.tenant_id != tenant_id:
             raise InvalidPaymentError(
                 f"Payment attempt '{attempt_id}' belongs to tenant '{attempt.tenant_id}', not '{tenant_id}'"
+            )
+        if attempt.status not in (PaymentStatus.CAPTURED, PaymentStatus.PARTIALLY_REFUNDED):
+            raise InvalidPaymentError(
+                f"Cannot refund payment '{attempt_id}' in non-refundable status "
+                f"'{attempt.status.value}'"
             )
         if amount.currency != attempt.amount.currency:
             raise InvalidPaymentError(
@@ -498,10 +730,48 @@ class StripeTestModeProvider(PaymentProvider):
             idempotency_key=derived_idem,
             is_idempotent=False,
         )
-        refund_id = str(data.get("id") or f"re_{uuid.uuid4().hex[:16]}")
+        refund_id = data.get("id")
+        if not isinstance(refund_id, str) or not refund_id.strip():
+            raise InvalidPaymentError("Stripe refund response missing a valid refund id")
+
+        refunded_amount = data.get("amount")
+        if (
+            isinstance(refunded_amount, bool)
+            or not isinstance(refunded_amount, int)
+            or refunded_amount != amount.minor_units
+        ):
+            raise InvalidPaymentError(
+                "Stripe refund response amount does not match requested amount"
+            )
+
+        refunded_currency = data.get("currency")
+        if (
+            not isinstance(refunded_currency, str)
+            or refunded_currency.strip().upper() != amount.currency
+        ):
+            raise InvalidPaymentError(
+                "Stripe refund response currency does not match requested currency"
+            )
+
+        if data.get("status") != "succeeded":
+            raise InvalidPaymentError("Stripe refund response status is not succeeded")
+
+        response_payment_intent = data.get("payment_intent")
+        if response_payment_intent != pi_id:
+            raise InvalidPaymentError(
+                "Stripe refund response is missing or references a different payment intent"
+            )
+        refund_metadata = data.get("metadata")
+        if not isinstance(refund_metadata, dict):
+            raise InvalidPaymentError("Stripe refund response is missing metadata")
+        if (
+            refund_metadata.get("tenant_id") != tenant_id
+            or refund_metadata.get("attempt_id") != attempt_id
+        ):
+            raise InvalidPaymentError("Stripe refund response metadata does not match request")
 
         return Refund(
-            refund_id=refund_id,
+            refund_id=refund_id.strip(),
             tenant_id=tenant_id,
             payment_attempt_id=attempt_id,
             amount=amount,

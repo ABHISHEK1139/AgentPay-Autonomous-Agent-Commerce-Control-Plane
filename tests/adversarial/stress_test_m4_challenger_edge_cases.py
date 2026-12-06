@@ -4,7 +4,7 @@ Adversarially tests:
 1. Immutability & Slots Protection (FrozenInstanceError, AttributeError on binding and approval)
 2. Whitespace, Malformed, and Cross-Case Principal & Tenant Tampering
 3. Cross-Tenant Replay with Identical Namespaces (Alice in Tenant A vs Alice in Tenant B)
-4. Double-Spend HTTP Replay via API (First -> 200, Second -> 409 APPROVAL_ALREADY_CONSUMED)
+4. HTTP replay returns the same result without another provider submission (ADR-0033)
 5. Currency Mismatch and Non-Money Amount Type Injection
 6. Concurrent 30-Thread Purchase Execution Race against Persistent DB Repository
 """
@@ -17,6 +17,7 @@ import threading
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
+from unittest.mock import Mock
 
 sys.path.insert(0, str(Path("apps/api/src").resolve()))
 sys.path.insert(0, str(Path("apps/api/tests/unit").resolve()))
@@ -45,6 +46,7 @@ from agentpay.domain.approval import (
 from agentpay.domain.errors import (
     ApprovalBindingMismatchError,
     CrossTenantAccessError,
+    IdempotencyInProgressError,
     InvalidApprovalError,
     InvalidCommerceError,
 )
@@ -269,9 +271,13 @@ def test_cross_tenant_identical_namespaces() -> dict[str, Any]:
 
 
 def test_double_spend_http_replay() -> dict[str, Any]:
-    """Verify HTTP API returns 200 on first execute and 409 on second execute."""
+    """Verify an identical HTTP retry replays one completed financial operation."""
     violations: list[str] = []
-    orch, _, _, _, _, _, _, _, _, _, _ = setup_orchestrator(tenant_id="tenant_01")
+    orch, _, _, _, _, _, _, inventory, provider, _, approvals = setup_orchestrator(
+        tenant_id="tenant_01"
+    )
+    provider_spy = Mock(wraps=provider)
+    orch._payment_provider = provider_spy
     app = AgentPayApiApp(orchestrator=orch)
     client = ApiTestClient(app).as_buyer(principal_id="user_01")
 
@@ -311,7 +317,7 @@ def test_double_spend_http_replay() -> dict[str, Any]:
     if status1 != 200:
         violations.append(f"First execution failed: HTTP {status1}: {body1}")
 
-    # Execution 2: Must fail with HTTP 409 APPROVAL_ALREADY_CONSUMED
+    # ADR-0033 replays the stored result; HTTP success must not imply another execution.
     status2, body2 = client.post(
         f"/api/v1/approvals/{appr.approval_id}/execute",
         json_body={
@@ -325,11 +331,19 @@ def test_double_spend_http_replay() -> dict[str, Any]:
         },
         headers={"x-tenant-id": "tenant_01"},
     )
-    if status2 != 409:
-        violations.append(f"Second execution expected HTTP 409, got {status2}: {body2}")
-    err_code = body2.get("error", {}).get("code")
-    if err_code != "APPROVAL_ALREADY_CONSUMED":
-        violations.append(f"Unexpected error code on replay: {err_code}")
+    if status2 != 200:
+        violations.append(f"Identical replay expected HTTP 200, got {status2}: {body2}")
+    for field in ("action_id", "order_id", "payment_id", "approval_id", "status"):
+        if not body1.get(field) or body2.get(field) != body1[field]:
+            violations.append(f"Replay changed or omitted {field}")
+    if provider_spy.create_payment.call_count != 1:
+        violations.append(f"Provider create called {provider_spy.create_payment.call_count} times")
+    stock = inventory.get("tenant_01", "var_01")
+    if stock is None or stock.reserved != 1:
+        violations.append("Identical replay changed the single inventory reservation")
+    consumed = approvals.get("tenant_01", appr.approval_id)
+    if consumed is None or consumed.status is not ApprovalStatus.CONSUMED:
+        violations.append("Completed replay lost the consumed approval state")
 
     return {
         "probe": "test_double_spend_http_replay",
@@ -404,7 +418,11 @@ def test_30_thread_concurrent_sqla_purchase_race() -> dict[str, Any]:
     """Verify that 30 threads racing execute_approved_purchase on SQLAlchemy results in exactly 1 order."""
     violations: list[str] = []
 
-    orch, _, _, _, _, _, _, _, _, _, _ = setup_orchestrator(tenant_id="tenant_sqla_30")
+    orch, _, _, _, _, _, _, inventory, provider, audit, _ = setup_orchestrator(
+        tenant_id="tenant_sqla_30"
+    )
+    provider_spy = Mock(wraps=provider)
+    orch._payment_provider = provider_spy
 
     # Wire a persistent in-memory SQLite repository with StaticPool
     engine = create_engine(
@@ -442,6 +460,7 @@ def test_30_thread_concurrent_sqla_purchase_race() -> dict[str, Any]:
     )
 
     results: list[ActionStatus | str] = []
+    completed_identities: list[tuple[str | None, str | None]] = []
     lock = threading.Lock()
 
     def worker_execute() -> None:
@@ -455,6 +474,15 @@ def test_30_thread_concurrent_sqla_purchase_race() -> dict[str, Any]:
             )
             with lock:
                 results.append(res.status)
+                completed_identities.append(
+                    (
+                        res.payment.attempt_id if res.payment else None,
+                        res.order.order_id if res.order else None,
+                    )
+                )
+        except IdempotencyInProgressError:
+            with lock:
+                results.append("IN_PROGRESS")
         except ApprovalAlreadyConsumedError:
             with lock:
                 results.append("CONSUMED_REJECTED")
@@ -468,15 +496,31 @@ def test_30_thread_concurrent_sqla_purchase_race() -> dict[str, Any]:
 
     completed_count = results.count(ActionStatus.COMPLETED)
     rejected_count = results.count("CONSUMED_REJECTED")
-
-    if completed_count != 1:
+    in_progress_count = results.count("IN_PROGRESS")
+    if completed_count < 1 or completed_count + rejected_count + in_progress_count != 30:
         violations.append(
-            f"Expected exactly 1 successful purchase out of 30 threads, got {completed_count}. Results: {results}"
+            f"Expected completed replays or explicit contention for all 30 threads: {results}"
         )
-    if rejected_count != 29:
+    if len(set(completed_identities)) != 1 or any(
+        not payment_id or not order_id for payment_id, order_id in completed_identities
+    ):
         violations.append(
-            f"Expected exactly 29 CONSUMED_REJECTED rejections, got {rejected_count}. Results: {results}"
+            f"Concurrent results did not share one payment/order: {completed_identities}"
         )
+    if provider_spy.create_payment.call_count != 1:
+        violations.append(
+            f"Expected one provider submission, got {provider_spy.create_payment.call_count}"
+        )
+    stock = inventory.get("tenant_sqla_30", "var_01")
+    if stock is None or stock.reserved != 1:
+        violations.append("Concurrent replays allocated more than one inventory reservation")
+    created_orders = [
+        event
+        for event in audit.get_events("tenant_sqla_30", action_id=action.action_id)
+        if event.event_type.value == "ORDER_CREATED"
+    ]
+    if len(created_orders) != 1:
+        violations.append(f"Expected one persisted order creation, got {len(created_orders)}")
 
     # Verify database final state
     final_appr = sqla_approval_repo.get("tenant_sqla_30", appr.approval_id)

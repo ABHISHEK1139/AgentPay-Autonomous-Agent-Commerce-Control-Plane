@@ -1673,11 +1673,20 @@
             }
           },
           "409": {
-            "description": "HTTP 409 response",
+            "description": "Conflicting request, or IDEMPOTENCY_IN_PROGRESS while the same purchase execution is owned by another handler. Retry the identical request; never create a new payment key to bypass an uncertain execution.",
             "content": {
               "application/json": {
                 "schema": {
                   "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "headers": {
+              "Retry-After": {
+                "description": "Seconds before retrying an in-progress request.",
+                "schema": {
+                  "type": "integer",
+                  "minimum": 1
                 }
               }
             }
@@ -1807,11 +1816,20 @@
             }
           },
           "409": {
-            "description": "HTTP 409 response",
+            "description": "Conflicting request, or IDEMPOTENCY_IN_PROGRESS while the same purchase execution is owned by another handler. Retry the identical request; never create a new payment key to bypass an uncertain execution.",
             "content": {
               "application/json": {
                 "schema": {
                   "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "headers": {
+              "Retry-After": {
+                "description": "Seconds before retrying an in-progress request.",
+                "schema": {
+                  "type": "integer",
+                  "minimum": 1
                 }
               }
             }
@@ -1941,11 +1959,20 @@
             }
           },
           "409": {
-            "description": "HTTP 409 response",
+            "description": "Conflicting request, or IDEMPOTENCY_IN_PROGRESS while the same purchase execution is owned by another handler. Retry the identical request; never create a new payment key to bypass an uncertain execution.",
             "content": {
               "application/json": {
                 "schema": {
                   "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "headers": {
+              "Retry-After": {
+                "description": "Seconds before retrying an in-progress request.",
+                "schema": {
+                  "type": "integer",
+                  "minimum": 1
                 }
               }
             }
@@ -2075,11 +2102,20 @@
             }
           },
           "409": {
-            "description": "HTTP 409 response",
+            "description": "Conflicting request, or IDEMPOTENCY_IN_PROGRESS while the same purchase execution is owned by another handler. Retry the identical request; never create a new payment key to bypass an uncertain execution.",
             "content": {
               "application/json": {
                 "schema": {
                   "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "headers": {
+              "Retry-After": {
+                "description": "Seconds before retrying an in-progress request.",
+                "schema": {
+                  "type": "integer",
+                  "minimum": 1
                 }
               }
             }
@@ -2966,11 +3002,20 @@
             }
           },
           "409": {
-            "description": "HTTP 409 response",
+            "description": "Conflicting request, or IDEMPOTENCY_IN_PROGRESS while the same purchase execution is owned by another handler. Retry the identical request; never create a new payment key to bypass an uncertain execution.",
             "content": {
               "application/json": {
                 "schema": {
                   "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "headers": {
+              "Retry-After": {
+                "description": "Seconds before retrying an in-progress request.",
+                "schema": {
+                  "type": "integer",
+                  "minimum": 1
                 }
               }
             }
@@ -3318,11 +3363,20 @@
             }
           },
           "409": {
-            "description": "HTTP 409 response",
+            "description": "Conflicting request, or IDEMPOTENCY_IN_PROGRESS while the same purchase execution is owned by another handler. Retry the identical request; never create a new payment key to bypass an uncertain execution.",
             "content": {
               "application/json": {
                 "schema": {
                   "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "headers": {
+              "Retry-After": {
+                "description": "Seconds before retrying an in-progress request.",
+                "schema": {
+                  "type": "integer",
+                  "minimum": 1
                 }
               }
             }
@@ -3553,11 +3607,20 @@
             }
           },
           "409": {
-            "description": "HTTP 409 response",
+            "description": "Conflicting request, or IDEMPOTENCY_IN_PROGRESS while the same purchase execution is owned by another handler. Retry the identical request; never create a new payment key to bypass an uncertain execution.",
             "content": {
               "application/json": {
                 "schema": {
                   "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "headers": {
+              "Retry-After": {
+                "description": "Seconds before retrying an in-progress request.",
+                "schema": {
+                  "type": "integer",
+                  "minimum": 1
                 }
               }
             }
@@ -3696,11 +3759,20 @@
             }
           },
           "409": {
-            "description": "HTTP 409 response",
+            "description": "Conflicting request, or IDEMPOTENCY_IN_PROGRESS while the same purchase execution is owned by another handler. Retry the identical request; never create a new payment key to bypass an uncertain execution.",
             "content": {
               "application/json": {
                 "schema": {
                   "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "headers": {
+              "Retry-After": {
+                "description": "Seconds before retrying an in-progress request.",
+                "schema": {
+                  "type": "integer",
+                  "minimum": 1
                 }
               }
             }
@@ -3839,11 +3911,20 @@
             }
           },
           "409": {
-            "description": "HTTP 409 response",
+            "description": "Conflicting request, or IDEMPOTENCY_IN_PROGRESS while the same purchase execution is owned by another handler. Retry the identical request; never create a new payment key to bypass an uncertain execution.",
             "content": {
               "application/json": {
                 "schema": {
                   "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "headers": {
+              "Retry-After": {
+                "description": "Seconds before retrying an in-progress request.",
+                "schema": {
+                  "type": "integer",
+                  "minimum": 1
                 }
               }
             }
@@ -3962,11 +4043,20 @@
             }
           },
           "409": {
-            "description": "HTTP 409 response",
+            "description": "Conflicting request, or IDEMPOTENCY_IN_PROGRESS while the same purchase execution is owned by another handler. Retry the identical request; never create a new payment key to bypass an uncertain execution.",
             "content": {
               "application/json": {
                 "schema": {
                   "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "headers": {
+              "Retry-After": {
+                "description": "Seconds before retrying an in-progress request.",
+                "schema": {
+                  "type": "integer",
+                  "minimum": 1
                 }
               }
             }
@@ -4066,11 +4156,20 @@
             }
           },
           "409": {
-            "description": "HTTP 409 response",
+            "description": "Conflicting request, or IDEMPOTENCY_IN_PROGRESS while the same purchase execution is owned by another handler. Retry the identical request; never create a new payment key to bypass an uncertain execution.",
             "content": {
               "application/json": {
                 "schema": {
                   "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "headers": {
+              "Retry-After": {
+                "description": "Seconds before retrying an in-progress request.",
+                "schema": {
+                  "type": "integer",
+                  "minimum": 1
                 }
               }
             }
@@ -4301,11 +4400,20 @@
             }
           },
           "409": {
-            "description": "HTTP 409 response",
+            "description": "Conflicting request, or IDEMPOTENCY_IN_PROGRESS while the same purchase execution is owned by another handler. Retry the identical request; never create a new payment key to bypass an uncertain execution.",
             "content": {
               "application/json": {
                 "schema": {
                   "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "headers": {
+              "Retry-After": {
+                "description": "Seconds before retrying an in-progress request.",
+                "schema": {
+                  "type": "integer",
+                  "minimum": 1
                 }
               }
             }
@@ -4444,11 +4552,20 @@
             }
           },
           "409": {
-            "description": "HTTP 409 response",
+            "description": "Conflicting request, or IDEMPOTENCY_IN_PROGRESS while the same purchase execution is owned by another handler. Retry the identical request; never create a new payment key to bypass an uncertain execution.",
             "content": {
               "application/json": {
                 "schema": {
                   "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "headers": {
+              "Retry-After": {
+                "description": "Seconds before retrying an in-progress request.",
+                "schema": {
+                  "type": "integer",
+                  "minimum": 1
                 }
               }
             }
@@ -4587,11 +4704,20 @@
             }
           },
           "409": {
-            "description": "HTTP 409 response",
+            "description": "Conflicting request, or IDEMPOTENCY_IN_PROGRESS while the same purchase execution is owned by another handler. Retry the identical request; never create a new payment key to bypass an uncertain execution.",
             "content": {
               "application/json": {
                 "schema": {
                   "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "headers": {
+              "Retry-After": {
+                "description": "Seconds before retrying an in-progress request.",
+                "schema": {
+                  "type": "integer",
+                  "minimum": 1
                 }
               }
             }
@@ -4710,11 +4836,20 @@
             }
           },
           "409": {
-            "description": "HTTP 409 response",
+            "description": "Conflicting request, or IDEMPOTENCY_IN_PROGRESS while the same purchase execution is owned by another handler. Retry the identical request; never create a new payment key to bypass an uncertain execution.",
             "content": {
               "application/json": {
                 "schema": {
                   "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "headers": {
+              "Retry-After": {
+                "description": "Seconds before retrying an in-progress request.",
+                "schema": {
+                  "type": "integer",
+                  "minimum": 1
                 }
               }
             }
@@ -4918,11 +5053,20 @@
             }
           },
           "409": {
-            "description": "HTTP 409 response",
+            "description": "Conflicting request, or IDEMPOTENCY_IN_PROGRESS while the same purchase execution is owned by another handler. Retry the identical request; never create a new payment key to bypass an uncertain execution.",
             "content": {
               "application/json": {
                 "schema": {
                   "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "headers": {
+              "Retry-After": {
+                "description": "Seconds before retrying an in-progress request.",
+                "schema": {
+                  "type": "integer",
+                  "minimum": 1
                 }
               }
             }
@@ -5032,11 +5176,20 @@
             }
           },
           "409": {
-            "description": "HTTP 409 response",
+            "description": "Conflicting request, or IDEMPOTENCY_IN_PROGRESS while the same purchase execution is owned by another handler. Retry the identical request; never create a new payment key to bypass an uncertain execution.",
             "content": {
               "application/json": {
                 "schema": {
                   "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "headers": {
+              "Retry-After": {
+                "description": "Seconds before retrying an in-progress request.",
+                "schema": {
+                  "type": "integer",
+                  "minimum": 1
                 }
               }
             }
@@ -5146,11 +5299,20 @@
             }
           },
           "409": {
-            "description": "HTTP 409 response",
+            "description": "Conflicting request, or IDEMPOTENCY_IN_PROGRESS while the same purchase execution is owned by another handler. Retry the identical request; never create a new payment key to bypass an uncertain execution.",
             "content": {
               "application/json": {
                 "schema": {
                   "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "headers": {
+              "Retry-After": {
+                "description": "Seconds before retrying an in-progress request.",
+                "schema": {
+                  "type": "integer",
+                  "minimum": 1
                 }
               }
             }
@@ -5260,11 +5422,20 @@
             }
           },
           "409": {
-            "description": "HTTP 409 response",
+            "description": "Conflicting request, or IDEMPOTENCY_IN_PROGRESS while the same purchase execution is owned by another handler. Retry the identical request; never create a new payment key to bypass an uncertain execution.",
             "content": {
               "application/json": {
                 "schema": {
                   "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "headers": {
+              "Retry-After": {
+                "description": "Seconds before retrying an in-progress request.",
+                "schema": {
+                  "type": "integer",
+                  "minimum": 1
                 }
               }
             }
@@ -5374,11 +5545,20 @@
             }
           },
           "409": {
-            "description": "HTTP 409 response",
+            "description": "Conflicting request, or IDEMPOTENCY_IN_PROGRESS while the same purchase execution is owned by another handler. Retry the identical request; never create a new payment key to bypass an uncertain execution.",
             "content": {
               "application/json": {
                 "schema": {
                   "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "headers": {
+              "Retry-After": {
+                "description": "Seconds before retrying an in-progress request.",
+                "schema": {
+                  "type": "integer",
+                  "minimum": 1
                 }
               }
             }
@@ -5488,11 +5668,20 @@
             }
           },
           "409": {
-            "description": "HTTP 409 response",
+            "description": "Conflicting request, or IDEMPOTENCY_IN_PROGRESS while the same purchase execution is owned by another handler. Retry the identical request; never create a new payment key to bypass an uncertain execution.",
             "content": {
               "application/json": {
                 "schema": {
                   "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "headers": {
+              "Retry-After": {
+                "description": "Seconds before retrying an in-progress request.",
+                "schema": {
+                  "type": "integer",
+                  "minimum": 1
                 }
               }
             }
@@ -6117,6 +6306,12 @@
           "merchant_id": {
             "type": "string"
           },
+          "intent_purpose": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
           "binding": {
             "type": "object",
             "additionalProperties": true
@@ -6156,6 +6351,9 @@
         "type": "object",
         "properties": {
           "idempotency_key": {
+            "type": "string"
+          },
+          "intent_purpose": {
             "type": "string"
           }
         },

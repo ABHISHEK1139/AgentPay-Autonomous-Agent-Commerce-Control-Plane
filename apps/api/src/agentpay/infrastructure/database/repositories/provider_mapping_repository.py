@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from sqlalchemy import or_, select
+from sqlalchemy import or_, select, update
 from sqlalchemy.orm import Session, sessionmaker
 
 from agentpay.application.ports.payment_port import ProviderTransactionMappingRepository
@@ -24,19 +24,30 @@ class SqlAlchemyProviderTransactionMappingRepository(
     def save(self, mapping: ProviderTransactionMapping) -> None:
         with self._session() as session:
             stmt = select(ProviderTransactionMappingModel).where(
-                ProviderTransactionMappingModel.mapping_id == mapping.mapping_id
+                ProviderTransactionMappingModel.tenant_id == mapping.tenant_id,
+                ProviderTransactionMappingModel.mapping_id == mapping.mapping_id,
             )
             existing = session.scalar(stmt)
             if existing is None:
+                # A mapping ID belonging to another tenant must collide on insert,
+                # never become an unscoped update that changes its ownership.
                 session.add(ProviderTransactionMappingModel.from_domain(mapping))
             else:
-                existing.tenant_id = mapping.tenant_id
-                existing.attempt_id = mapping.attempt_id
-                existing.provider = mapping.provider
-                existing.provider_payment_id = mapping.provider_payment_id
-                existing.provider_order_id = mapping.provider_order_id
-                existing.provider_account_id = mapping.provider_account_id
-                existing.order_id = mapping.order_id
+                session.execute(
+                    update(ProviderTransactionMappingModel)
+                    .where(
+                        ProviderTransactionMappingModel.tenant_id == mapping.tenant_id,
+                        ProviderTransactionMappingModel.mapping_id == mapping.mapping_id,
+                    )
+                    .values(
+                        attempt_id=mapping.attempt_id,
+                        provider=mapping.provider,
+                        provider_payment_id=mapping.provider_payment_id,
+                        provider_order_id=mapping.provider_order_id,
+                        provider_account_id=mapping.provider_account_id,
+                        order_id=mapping.order_id,
+                    )
+                )
             session.commit()
 
     def find_by_provider_transaction(

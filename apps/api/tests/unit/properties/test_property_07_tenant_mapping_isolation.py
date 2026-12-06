@@ -68,6 +68,7 @@ def test_property_07_tenant_mapping_isolation(tenants: tuple[str, str]) -> None:
         payment_provider=MockPaymentProvider(),
         provider_mapping_repo=mapping_repo,
         audit_ledger=audit_ledger,
+        webhook_event_repo=event_repo,
     )
     ingestion = WebhookIngestionService(
         dedup_cache=cache,

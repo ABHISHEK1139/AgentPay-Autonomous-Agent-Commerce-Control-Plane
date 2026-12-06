@@ -8,7 +8,7 @@ import json
 import threading
 from datetime import UTC, datetime
 from typing import Any, Protocol
-from urllib.parse import urlparse
+from urllib.parse import urlsplit, urlunsplit
 
 import jwt
 from jwt import PyJWK
@@ -48,21 +48,113 @@ def compute_ath(access_token: str) -> str:
     return base64.urlsafe_b64encode(digest).decode("ascii").rstrip("=")
 
 
+_DEFAULT_PORTS: dict[str, int] = {"http": 80, "https": 443}
+_UNRESERVED: frozenset[str] = frozenset(
+    "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-._~"
+)
+_HEX_DIGITS: frozenset[str] = frozenset("0123456789abcdefABCDEF")
+
+
+def _normalize_percent_encoding(path: str) -> str:
+    """RFC 3986 §6.2.2.1-2: decode unreserved octets, upper-case remaining hex digits."""
+    out: list[str] = []
+    i = 0
+    while i < len(path):
+        ch = path[i]
+        if ch == "%" and i + 2 < len(path):
+            pair = path[i + 1 : i + 3]
+            if all(c in _HEX_DIGITS for c in pair):
+                decoded = chr(int(pair, 16))
+                out.append(decoded if decoded in _UNRESERVED else "%" + pair.upper())
+                i += 3
+                continue
+        out.append(ch)
+        i += 1
+    return "".join(out)
+
+
+def _remove_dot_segments(path: str) -> str:
+    """RFC 3986 §5.2.4 remove_dot_segments, used by §6.2.2.3 path normalization."""
+    inp = path
+    output: list[str] = []
+    while inp:
+        if inp.startswith("../"):
+            inp = inp[3:]
+        elif inp.startswith("./"):
+            inp = inp[2:]
+        elif inp.startswith("/./"):
+            inp = "/" + inp[3:]
+        elif inp == "/.":
+            inp = "/"
+        elif inp.startswith("/../"):
+            inp = "/" + inp[4:]
+            if output:
+                output.pop()
+        elif inp == "/..":
+            inp = "/"
+            if output:
+                output.pop()
+        elif inp in (".", ".."):
+            inp = ""
+        else:
+            start = 1 if inp.startswith("/") else 0
+            nxt = inp.find("/", start)
+            if nxt == -1:
+                output.append(inp)
+                inp = ""
+            else:
+                output.append(inp[:nxt])
+                inp = inp[nxt:]
+    return "".join(output)
+
+
+def _normalize_absolute_http_uri(url: str) -> str:
+    """Normalize an absolute http(s) URI per RFC 3986 §6.2.2 and §6.2.3 (RFC 9449 §4.3).
+
+    Query and fragment are dropped (RFC 9449 §4.2). Raises ``TokenRejected`` when the value
+    is not an absolute ``http``/``https`` URI with a host and no userinfo.
+    """
+    try:
+        parsed = urlsplit(url)
+        port = parsed.port
+    except ValueError as err:
+        raise TokenRejected(f"Malformed DPoP URI '{url}'") from err
+    scheme = parsed.scheme.lower()
+    if scheme not in _DEFAULT_PORTS:
+        raise TokenRejected(f"DPoP URI '{url}' must be an absolute http or https URI")
+    if "@" in parsed.netloc:
+        raise TokenRejected(f"DPoP URI '{url}' must not contain userinfo")
+    host = (parsed.hostname or "").lower()
+    if not host:
+        raise TokenRejected(f"DPoP URI '{url}' must include a host")
+    if ":" in host:
+        host = f"[{host}]"
+    authority = host if port is None or port == _DEFAULT_PORTS[scheme] else f"{host}:{port}"
+    path = _remove_dot_segments(_normalize_percent_encoding(parsed.path)) or "/"
+    if not path.startswith("/"):
+        path = "/" + path
+    return f"{scheme}://{authority}{path}"
+
+
 def normalize_dpop_url(url: str, public_base_url: str = "") -> str:
-    """Normalize request URL for DPoP htu comparison (RFC 9449 §4.2)."""
-    parsed = urlparse(url)
-    scheme = parsed.scheme.lower() if parsed.scheme else ""
-    netloc = parsed.netloc.lower() if parsed.netloc else ""
-    path = parsed.path or "/"
+    """Normalize a server-side request URI for DPoP htu comparison (RFC 9449 §4.3).
 
-    if not scheme and public_base_url:
-        base_parsed = urlparse(public_base_url)
-        scheme = base_parsed.scheme.lower()
-        netloc = base_parsed.netloc.lower()
+    The request URI may be a path, which is resolved against the configured public base URL;
+    the server, not the client, supplies that value. Proof ``htu`` values are checked with
+    ``normalize_dpop_htu``, which requires an absolute URI.
+    """
+    parsed = urlsplit(url)
+    if not parsed.scheme and public_base_url:
+        if parsed.netloc or not url.startswith("/"):
+            raise TokenRejected(f"Request URI '{url}' is not a path or absolute URI")
+        base = urlsplit(public_base_url)
+        url = urlunsplit((base.scheme, base.netloc, parsed.path, "", ""))
+    return _normalize_absolute_http_uri(url)
 
-    if scheme and netloc:
-        return f"{scheme}://{netloc}{path}"
-    return path
+
+def normalize_dpop_htu(htu: str) -> str:
+    """Normalize a DPoP proof ``htu`` claim, which must be an absolute http(s) URI."""
+    return _normalize_absolute_http_uri(htu)
 
 
 class DpopReplayRepository(Protocol):
@@ -209,7 +301,7 @@ class DpopValidator:
             raise TokenRejected("DPoP proof missing htu claim")
 
         normalized_expected_url = normalize_dpop_url(url, self.public_base_url)
-        normalized_proof_url = normalize_dpop_url(htu, self.public_base_url)
+        normalized_proof_url = normalize_dpop_htu(htu)
         if normalized_proof_url != normalized_expected_url:
             raise TokenRejected(
                 f"DPoP proof htu '{normalized_proof_url}' does not match request '{normalized_expected_url}'"

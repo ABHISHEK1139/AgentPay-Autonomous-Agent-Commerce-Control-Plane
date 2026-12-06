@@ -14,6 +14,7 @@ from typing import Any
 
 from agentpay.adapters.protocols.base import (
     BaseProtocolAdapter,
+    LegacyAcpMultiItemUnsupportedError,
     MalformedPayloadError,
     MissingCurrencyError,
     ProtocolTranslationError,
@@ -289,6 +290,18 @@ class AcpAdapter(BaseProtocolAdapter[AcpPurchaseRequest, AcpPurchaseResponse]):
             raise MalformedPayloadError("ACP request must contain at least one cart item")
         if any(it.unit_price_minor <= 0 for it in request.items):
             raise MalformedPayloadError("Amount must be greater than zero")
+
+        if len(request.items) != 1:
+            raise LegacyAcpMultiItemUnsupportedError(
+                "Legacy ACP checkout does not support multi-item carts: it executes one "
+                "variant and quantity, so a multi-item total cannot be charged correctly. "
+                "Use the ACP checkout-sessions flow (POST /api/v1/acp/checkout_sessions) "
+                "for carts with more than one item.",
+                details={
+                    "item_count": len(request.items),
+                    "supported_flow": "/api/v1/acp/checkout_sessions",
+                },
+            )
 
         first_item = request.items[0]
         currency = first_item.currency

@@ -9,7 +9,7 @@ export interface EmergencyState {
   pausedAt?: string;
   pausedBy?: string;
   reason?: string;
-  scope: "GLOBAL" | "TENANT" | "AGENT";
+  scope: "GLOBAL" | "TENANT" | "AGENT" | null;
   targetId?: string;
 }
 

@@ -5,7 +5,8 @@ import { EmergencyControlAction } from "../../types/emergency";
 interface NavbarProps {
   activeTab: string;
   onTabChange: (tab: string) => void;
-  isPaused: boolean;
+  isPaused: boolean | null;
+  controlsDisabled?: boolean;
   onPause: (
     action: EmergencyControlAction,
     operatorId: string,
@@ -20,6 +21,7 @@ export const Navbar: React.FC<NavbarProps> = ({
   activeTab,
   onTabChange,
   isPaused,
+  controlsDisabled,
   onPause,
   onResume,
   isDemoMode,
@@ -102,7 +104,7 @@ export const Navbar: React.FC<NavbarProps> = ({
               <span>{isDemoMode ? "Demo data" : "Live API data"}</span>
             </button>
 
-            <KillSwitchButton isPaused={isPaused} onPause={onPause} onResume={onResume} />
+            <KillSwitchButton isPaused={isPaused} disabled={controlsDisabled} isDemoMode={isDemoMode} onPause={onPause} onResume={onResume} />
           </div>
         </div>
 

@@ -26,6 +26,7 @@ from agentpay.domain.commerce import (
 from agentpay.domain.errors import (
     CrossTenantAccessError,
     InsufficientInventoryError,
+    InvalidCommerceError,
 )
 from agentpay.domain.evidence import (
     Evidence,
@@ -348,14 +349,30 @@ class SqlAlchemyInventoryRepository(BaseSqlAlchemyRepository, InventoryRepositor
                 raise InsufficientInventoryError(
                     f"No inventory record for variant '{variant_id}' in tenant '{tenant_id}'"
                 )
-            model.reserved = max(0, model.reserved - qty)
-            session.commit()
-            return Inventory(
+            current = Inventory(
                 variant_id=model.variant_id,
                 tenant_id=model.tenant_id,
                 available=model.available,
                 reserved=model.reserved,
             )
+            updated_inventory = current.release(qty)
+            model.reserved = updated_inventory.reserved
+            session.commit()
+            return updated_inventory
+
+    def release_once(
+        self, tenant_id: str, variant_id: str, qty: int, operation_id: str
+    ) -> Inventory:
+        """Release inside the enclosing payment settlement transaction.
+
+        The reconciler calls this through its settlement scope, where the order's
+        CANCELLED/REFUNDED marker (or legacy refund history) and inventory update commit
+        or roll back together. That marker prevents replay after restart. This method
+        must therefore remain inside that transaction boundary.
+        """
+        if not operation_id.strip():
+            raise InvalidCommerceError("Inventory release operation_id must not be empty")
+        return self.release(tenant_id, variant_id, qty)
 
 
 class SqlAlchemyMerchantRepository(BaseSqlAlchemyRepository, MerchantRepository):

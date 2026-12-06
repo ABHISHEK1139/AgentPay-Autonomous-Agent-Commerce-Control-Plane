@@ -404,20 +404,27 @@ def test_protocol_adapters_rate_limiting() -> None:
         },
     }
 
-    # Request 1 & 2 succeed
+    # Each call represents a distinct checkout; reusing request_id would reuse the
+    # action/allocation identity and exercise checkout idempotency, not rate limits.
     status_1, _ = client.post(
-        "/api/v1/protocols/acp/checkout", json_body=acp_payload, headers=headers
+        "/api/v1/protocols/acp/checkout",
+        json_body={**acp_payload, "request_id": "acp_req_01"},
+        headers=headers,
     )
     assert status_1 == 200
 
     status_2, _ = client.post(
-        "/api/v1/protocols/acp/checkout", json_body=acp_payload, headers=headers
+        "/api/v1/protocols/acp/checkout",
+        json_body={**acp_payload, "request_id": "acp_req_02"},
+        headers=headers,
     )
     assert status_2 == 200
 
     # Request 3 triggers 429
     status_3, body_3 = client.post(
-        "/api/v1/protocols/acp/checkout", json_body=acp_payload, headers=headers
+        "/api/v1/protocols/acp/checkout",
+        json_body={**acp_payload, "request_id": "acp_req_03"},
+        headers=headers,
     )
     assert status_3 == 429
     assert body_3["error"]["code"] == "RATE_LIMIT_EXCEEDED"

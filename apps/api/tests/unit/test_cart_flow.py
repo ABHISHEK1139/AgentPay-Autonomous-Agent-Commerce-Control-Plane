@@ -17,7 +17,10 @@ from __future__ import annotations
 
 import threading
 import time
+from concurrent.futures import ThreadPoolExecutor
+from dataclasses import replace
 from datetime import UTC, datetime, timedelta
+from unittest.mock import patch
 
 import pytest
 
@@ -45,6 +48,7 @@ from agentpay.adapters.mock.mock_decision_engine import MockDecisionEngine
 from agentpay.adapters.mock.mock_payment_provider import MockPaymentProvider
 from agentpay.application.services.approval_service import ApprovalService
 from agentpay.application.services.identity_service import AgentAuthorizationService
+from agentpay.application.services.reconciliation_service import PaymentReconciler
 from agentpay.application.use_cases.purchase_flow import CartCheckoutResult, PurchaseOrchestrator
 from agentpay.domain.action_request import (
     ActionRequest,
@@ -53,9 +57,9 @@ from agentpay.domain.action_request import (
     Intent,
     ResourceRef,
 )
-from agentpay.domain.approval import ApprovalAlreadyConsumedError, ApprovalStatus
+from agentpay.domain.approval import ApprovalStatus
 from agentpay.domain.audit import AuditEventType
-from agentpay.domain.cart import Cart, CartStatus
+from agentpay.domain.cart import CartStatus
 from agentpay.domain.commerce import (
     Inventory,
     Merchant,
@@ -65,7 +69,10 @@ from agentpay.domain.commerce import (
 )
 from agentpay.domain.decision import Decision, DecisionContext
 from agentpay.domain.errors import (
+    ApprovalBindingMismatchError,
     CrossTenantAccessError,
+    IdempotencyConflictError,
+    IdempotencyInProgressError,
     InvalidCommerceError,
     MissingCapabilityError,
 )
@@ -79,8 +86,25 @@ from agentpay.domain.identity import (
     UserRole,
 )
 from agentpay.domain.money import Money
-from agentpay.domain.payments import Order, OrderStatus, PaymentStatus
+from agentpay.domain.payments import (
+    Order,
+    OrderStatus,
+    PaymentAttempt,
+    PaymentStatus,
+)
 from agentpay.domain.policy import PolicyDecision, SpendingLimits
+
+
+class _PendingPaymentProvider(MockPaymentProvider):
+    def __init__(self, status: PaymentStatus) -> None:
+        super().__init__()
+        self.pending_status = status
+
+    def create_payment(
+        self, tenant_id: str, intent_id: str, amount: Money, idempotency_key: str
+    ) -> PaymentAttempt:
+        attempt = super().create_payment(tenant_id, intent_id, amount, idempotency_key)
+        return replace(attempt, status=self.pending_status, failure_reason=None)
 
 
 class _SlowDecisionEngine(MockDecisionEngine):
@@ -366,6 +390,62 @@ def test_cart_allow_two_items_one_payment_two_orders() -> None:
     assert audit_ledger.verify_chain("tenant_01") is True
 
 
+@pytest.mark.parametrize("pending_status", [PaymentStatus.CREATED, PaymentStatus.PENDING])
+def test_cart_pending_payment_keeps_orders_and_reservations(
+    pending_status: PaymentStatus,
+) -> None:
+    """F-49: every cart order remains pending until provider-confirmed capture."""
+    orchestrator, cart_repo, inventory_repo = setup_cart_orchestrator()
+    provider = _PendingPaymentProvider(pending_status)
+    orchestrator._payment_provider = provider
+    cart = orchestrator.create_cart(
+        tenant_id="tenant_01", agent_id="agent_01", principal_id="user_01"
+    )
+    cart = orchestrator.add_cart_item("tenant_01", cart.cart_id, "var_01", quantity=1)
+    cart = orchestrator.add_cart_item("tenant_01", cart.cart_id, "var_02", quantity=1)
+    action = checkout_action(cart.cart_id, 179900, action_id="act_cart_pending")
+
+    result = orchestrator.execute_cart_purchase(
+        action=action, tenant_id="tenant_01", cart_id=cart.cart_id
+    )
+
+    assert result.status is ActionStatus.EXECUTING
+    assert len(result.orders) == 2
+    assert all(order.status is OrderStatus.PENDING_PAYMENT for order in result.orders)
+    assert result.payment is not None and result.payment.status is pending_status
+    for variant_id in ("var_01", "var_02"):
+        inventory = inventory_repo.get("tenant_01", variant_id)
+        assert inventory is not None and inventory.reserved == 1
+    assert orchestrator._get_spent_today_minor("tenant_01", "agent_01") == 179900
+    payment_repo = orchestrator._payment_repo
+    assert payment_repo is not None
+    persisted_cart = cart_repo.get("tenant_01", cart.cart_id)
+    assert persisted_cart is not None and persisted_cart.status is CartStatus.PROCESSING
+
+    reconciler = PaymentReconciler(
+        payment_provider=provider,
+        payment_repo=payment_repo,
+        order_repo=orchestrator._order_repo,
+        inventory_repo=inventory_repo,
+    )
+    reconciled = reconciler.reconcile_webhook_event(
+        tenant_id="tenant_01",
+        event_type="payment.captured",
+        payload={
+            "provider": "mock_razorpay",
+            "attempt_id": result.payment.attempt_id,
+            "provider_payment_id": result.payment.provider_payment_id,
+            "amount_minor": 179900,
+            "currency": "INR",
+        },
+    )
+    assert reconciled["status"] == "PROCESSED"
+    assert orchestrator._order_repo is not None
+    for order in result.orders:
+        stored = orchestrator._order_repo.get("tenant_01", order.order_id)
+        assert stored is not None and stored.status is OrderStatus.CONFIRMED
+
+
 # ============================================================================
 # 2. REVIEW -> approval -> approved execution
 # ============================================================================
@@ -436,17 +516,20 @@ def test_cart_review_creates_bound_approval_and_executes_once() -> None:
     assert executed.orders[0].quantity == 2
     assert executed.payment is not None and executed.payment.status == PaymentStatus.CAPTURED
 
-    # Approval is single-use: consumed atomically and never replayable (§20, §0.4)
+    # The approval is consumed atomically, while an identical request replays its
+    # cached result without consuming the approval or creating another order.
     approval_repo = orchestrator._approval_repo
     assert approval_repo is not None
     consumed = approval_repo.get("tenant_01", approval.approval_id)
     assert consumed is not None and consumed.status == ApprovalStatus.CONSUMED
-    with pytest.raises(ApprovalAlreadyConsumedError):
-        orchestrator.execute_approved_cart_purchase(
-            approval_id=approval.approval_id,
-            action=approved_action,
-            tenant_id="tenant_01",
-        )
+    replay = orchestrator.execute_approved_cart_purchase(
+        approval_id=approval.approval_id,
+        action=approved_action,
+        tenant_id="tenant_01",
+    )
+    assert replay.status == ActionStatus.COMPLETED
+    assert replay.payment is not None and replay.payment.attempt_id == executed.payment.attempt_id
+    assert replay.orders[0].order_id == executed.orders[0].order_id
 
 
 def test_cart_approved_execution_rejects_amount_mismatch() -> None:
@@ -486,8 +569,6 @@ def test_cart_approved_execution_rejects_amount_mismatch() -> None:
         authorization_mode=tampered.authorization_mode,
         version=granted.binding.action_version,
     )
-
-    from agentpay.domain.errors import ApprovalBindingMismatchError
 
     with pytest.raises(ApprovalBindingMismatchError):
         orchestrator.execute_approved_cart_purchase(
@@ -720,8 +801,6 @@ def test_cart_checkout_idempotent_replay_returns_cached_result() -> None:
 
 
 def test_cart_checkout_idempotency_conflict_on_changed_amount() -> None:
-    from agentpay.domain.errors import IdempotencyConflictError
-
     orchestrator, _, _ = setup_cart_orchestrator()
 
     cart = orchestrator.create_cart(
@@ -742,6 +821,57 @@ def test_cart_checkout_idempotency_conflict_on_changed_amount() -> None:
             cart_id=cart.cart_id,
             idempotency_key="idem_cart_02",
         )
+
+
+def test_concurrent_cart_key_reuse_with_different_actions_releases_losing_stock() -> None:
+    orchestrator, _, inventory_repo = setup_cart_orchestrator()
+    carts = [
+        orchestrator.create_cart(tenant_id="tenant_01", agent_id="agent_01", principal_id="user_01")
+        for _ in range(2)
+    ]
+    for cart in carts:
+        orchestrator.add_cart_item("tenant_01", cart.cart_id, "var_01", quantity=1)
+
+    barrier = threading.Barrier(2)
+
+    orchestrator._idempotency_store = InMemoryIdempotencyStore()
+
+    def execute(cart_id: str, action_id: str) -> str:
+        barrier.wait(timeout=5)
+        try:
+            result = orchestrator.execute_cart_purchase(
+                action=checkout_action(cart_id, 129900, action_id=action_id),
+                tenant_id="tenant_01",
+                cart_id=cart_id,
+                idempotency_key="idem_cart_cross_action",
+            )
+        except IdempotencyConflictError:
+            return "CONFLICT"
+        return result.status.value
+
+    with ThreadPoolExecutor(max_workers=2) as pool:
+        outcomes = list(
+            pool.map(
+                lambda pair: execute(*pair),
+                (
+                    (carts[0].cart_id, "act_cart_cross_a"),
+                    (carts[1].cart_id, "act_cart_cross_b"),
+                ),
+            )
+        )
+
+    assert outcomes.count(ActionStatus.COMPLETED.value) == 1
+    assert outcomes.count("CONFLICT") == 1
+    inventory = inventory_repo.get("tenant_01", "var_01")
+    assert inventory is not None and inventory.reserved == 1
+    payment_repo = orchestrator._payment_repo
+    order_repo = orchestrator._order_repo
+    assert (
+        payment_repo is not None and len(payment_repo.list_by_status(PaymentStatus.CAPTURED)) == 1
+    )
+    assert order_repo is not None
+    payment = payment_repo.list_by_status(PaymentStatus.CAPTURED)[0]
+    assert len(order_repo.find_all_by_payment_attempt("tenant_01", payment.attempt_id)) == 1
 
 
 # ============================================================================
@@ -986,16 +1116,26 @@ def test_cart_concurrent_same_key_requests_replay_one_payment() -> None:
     )
     cart = orchestrator.add_cart_item("tenant_01", cart.cart_id, "var_02", quantity=1)
 
-    results, errors = _race_two_checkouts(
-        orchestrator,
+    provider = orchestrator._payment_provider
+    assert provider is not None
+    with patch.object(provider, "create_payment", wraps=provider.create_payment) as create:
+        results, errors = _race_two_checkouts(
+            orchestrator,
+            cart.cart_id,
+            50000,
+            ("act_cart_checkout_01", "act_cart_checkout_01"),
+            ("idem_cart_race_same_key", "idem_cart_race_same_key"),
+        )
+        assert create.call_count == 1
+    assert all(isinstance(error, IdempotencyInProgressError) for error in errors)
+    assert len(results) + len(errors) == 2 and results
+    replay = orchestrator.execute_cart_purchase(
+        checkout_action(cart.cart_id, 50000),
+        "tenant_01",
         cart.cart_id,
-        50000,
-        ("act_cart_checkout_01", "act_cart_checkout_01"),
-        ("idem_cart_race_same_key", "idem_cart_race_same_key"),
+        idempotency_key="idem_cart_race_same_key",
     )
-
-    assert not errors
-    assert len(results) == 2
+    results.append(replay)
     assert all(r.status == ActionStatus.COMPLETED for r in results)
     payment_attempt_ids = {r.payment.attempt_id for r in results if r.payment is not None}
     assert len(payment_attempt_ids) == 1
@@ -1058,9 +1198,13 @@ def test_cart_reservation_operational_failure_compensates_prior_lines() -> None:
     inv_02 = inventory_repo.get("tenant_01", "var_02")
     assert inv_02 is not None and (inv_02.available, inv_02.reserved) == (3, 0)
 
-    # Cart remains ACTIVE for safe retry.
+    # The failed reservation may have committed. ADR-0033 retains its fence.
     persisted = cart_repo.get("tenant_01", cart.cart_id)
-    assert persisted is not None and persisted.status is CartStatus.ACTIVE
+    assert persisted is not None and persisted.status is CartStatus.PROCESSING
+    with pytest.raises(IdempotencyInProgressError):
+        orchestrator.execute_cart_purchase(action, "tenant_01", cart.cart_id)
+    assert inventory_repo.get("tenant_01", "var_01") == inv_01
+    assert inventory_repo.get("tenant_01", "var_02") == inv_02
 
     # Audit ledger records ORDER_CANCELLED with the operational exception reason.
     events = audit_ledger.get_events("tenant_01")
@@ -1144,14 +1288,11 @@ def test_cart_checkout_cart_save_failure_rolls_back_all_saved_orders() -> None:
 
     action = checkout_action(cart.cart_id, 179900)
 
-    real_cart_save = cart_repo.save
+    def failing_cart_completion(tenant_id: str, cart_id: str, expected_claim_id: str) -> bool:
+        raise RuntimeError("Cart repository write failure")
 
-    def failing_cart_save(tenant_id: str, cart: Cart) -> None:
-        if cart.status == CartStatus.CHECKED_OUT:
-            raise RuntimeError("Cart repository write failure")
-        real_cart_save(tenant_id, cart)
-
-    cart_repo.save = failing_cart_save  # type: ignore[method-assign]
+    # Completion is now owner-fenced CAS; inject at the actual write boundary.
+    cart_repo.mark_checked_out = failing_cart_completion  # type: ignore[method-assign]
 
     with pytest.raises(RuntimeError, match="Cart repository write failure"):
         orchestrator.execute_cart_purchase(

@@ -5,8 +5,10 @@ from __future__ import annotations
 import threading
 from datetime import UTC, datetime, timedelta
 
-from sqlalchemy import func, select
+from sqlalchemy import func, select, update
+from sqlalchemy.engine import CursorResult
 from sqlalchemy.orm import Session, sessionmaker
+from sqlalchemy.sql.elements import ColumnElement
 
 from agentpay.domain.errors import CrossTenantAccessError
 from agentpay.domain.outbox import OutboxEvent, OutboxStatus
@@ -96,10 +98,23 @@ class SqlAlchemyOutboxRepository(BaseSqlAlchemyRepository):
             models = session.scalars(stmt).all()
             claimed_events: list[OutboxEvent] = []
             for model in models:
-                model.status = OutboxStatus.PROCESSING.value
-                model.locked_by = worker_id
-                model.locked_until = now + timedelta(seconds=lease_seconds)
-                claimed_events.append(model.to_domain())
+                claim = session.execute(
+                    update(OutboxEventModel)
+                    .where(
+                        OutboxEventModel.tenant_id == model.tenant_id,
+                        OutboxEventModel.event_id == model.event_id,
+                        cond_pending | cond_expired_lease,
+                    )
+                    .values(
+                        status=OutboxStatus.PROCESSING.value,
+                        locked_by=worker_id,
+                        locked_until=now + timedelta(seconds=lease_seconds),
+                    )
+                    .execution_options(synchronize_session=False)
+                )
+                if isinstance(claim, CursorResult) and claim.rowcount == 1:
+                    session.refresh(model)
+                    claimed_events.append(model.to_domain())
             session.commit()
             return claimed_events
 
@@ -123,21 +138,58 @@ class SqlAlchemyOutboxRepository(BaseSqlAlchemyRepository):
             models = session.scalars(stmt).all()
             return [m.to_domain() for m in models]
 
-    def mark_dispatched(self, tenant_id: str, event_id: str) -> None:
-        """Marks an outbox event as DISPATCHED and releases lease."""
-        with self._session() as session:
-            stmt = select(OutboxEventModel).where(
-                OutboxEventModel.tenant_id == tenant_id,
-                OutboxEventModel.event_id == event_id,
+    @staticmethod
+    def _transition_conditions(
+        tenant_id: str,
+        event_id: str,
+        worker_id: str | None,
+        locked_until: datetime | None,
+        now: datetime,
+    ) -> list[ColumnElement[bool]]:
+        conditions = [
+            OutboxEventModel.tenant_id == tenant_id,
+            OutboxEventModel.event_id == event_id,
+            OutboxEventModel.status.in_(
+                (OutboxStatus.PENDING.value, OutboxStatus.PROCESSING.value)
+            ),
+        ]
+        if worker_id is not None or locked_until is not None:
+            conditions.extend(
+                (
+                    OutboxEventModel.status == OutboxStatus.PROCESSING.value,
+                    OutboxEventModel.locked_by == worker_id,
+                    OutboxEventModel.locked_until == locked_until,
+                    OutboxEventModel.locked_until > now,
+                )
             )
-            model = session.scalar(stmt)
-            if model:
-                model.status = OutboxStatus.DISPATCHED.value
-                model.dispatched_at = datetime.now(UTC)
-                model.error_message = None
-                model.locked_by = None
-                model.locked_until = None
-                session.commit()
+        return conditions
+
+    def mark_dispatched(
+        self,
+        tenant_id: str,
+        event_id: str,
+        *,
+        worker_id: str | None = None,
+        locked_until: datetime | None = None,
+    ) -> bool:
+        """Complete only the current lease; terminal records never move backwards."""
+        now = datetime.now(UTC)
+        conditions = self._transition_conditions(tenant_id, event_id, worker_id, locked_until, now)
+        with self._session() as session:
+            result = session.execute(
+                update(OutboxEventModel)
+                .where(*conditions)
+                .values(
+                    status=OutboxStatus.DISPATCHED.value,
+                    dispatched_at=now,
+                    error_message=None,
+                    locked_by=None,
+                    locked_until=None,
+                    next_retry_at=None,
+                )
+            )
+            session.commit()
+            return isinstance(result, CursorResult) and result.rowcount == 1
 
     def record_failure(
         self,
@@ -146,28 +198,45 @@ class SqlAlchemyOutboxRepository(BaseSqlAlchemyRepository):
         error: str,
         backoff_base_seconds: float = 2.0,
         at: datetime | None = None,
-    ) -> None:
-        """Records failure, computes exponential backoff, and releases lease."""
+        *,
+        worker_id: str | None = None,
+        locked_until: datetime | None = None,
+    ) -> bool:
+        """Compute backoff and retry only if the claimed record is still current."""
         now = at or datetime.now(UTC)
+        conditions = self._transition_conditions(tenant_id, event_id, worker_id, locked_until, now)
         with self._session() as session:
-            stmt = select(OutboxEventModel).where(
-                OutboxEventModel.tenant_id == tenant_id,
-                OutboxEventModel.event_id == event_id,
+            model = session.scalar(select(OutboxEventModel).where(*conditions))
+            if model is None:
+                return False
+            retry_count = model.retry_count + 1
+            exhausted = retry_count >= model.max_retries
+            next_retry_at = (
+                None
+                if exhausted
+                else now + timedelta(seconds=(2.0 ** (retry_count - 1)) * backoff_base_seconds)
             )
-            model = session.scalar(stmt)
-            if model:
-                model.retry_count += 1
-                model.error_message = error
-                model.locked_by = None
-                model.locked_until = None
-                if model.retry_count >= model.max_retries:
-                    model.status = OutboxStatus.FAILED.value
-                    model.next_retry_at = None
-                else:
-                    model.status = OutboxStatus.PENDING.value
-                    delay = (2.0 ** (model.retry_count - 1)) * backoff_base_seconds
-                    model.next_retry_at = now + timedelta(seconds=delay)
-                session.commit()
+            result = session.execute(
+                update(OutboxEventModel)
+                .where(
+                    *conditions,
+                    OutboxEventModel.status == model.status,
+                    OutboxEventModel.retry_count == model.retry_count,
+                    OutboxEventModel.locked_by == model.locked_by,
+                    OutboxEventModel.locked_until == model.locked_until,
+                )
+                .values(
+                    retry_count=retry_count,
+                    error_message=error,
+                    locked_by=None,
+                    locked_until=None,
+                    status=OutboxStatus.FAILED.value if exhausted else OutboxStatus.PENDING.value,
+                    next_retry_at=next_retry_at,
+                )
+                .execution_options(synchronize_session=False)
+            )
+            session.commit()
+            return isinstance(result, CursorResult) and result.rowcount == 1
 
     def count(self, tenant_id: str | None = None, status: OutboxStatus | None = None) -> int:
         """Counts outbox events matching criteria."""

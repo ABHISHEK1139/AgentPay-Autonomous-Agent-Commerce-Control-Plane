@@ -150,14 +150,23 @@ class RazorpayWebhookVerifier(WebhookVerifier):
         else:
             canonical_event_type = None
 
-        currency_val = payment_entity.get("currency") or (
-            refund_entity.get("currency") if refund_entity else None
-        )
+        if event == "refund.processed":
+            currency_val = refund_entity.get("currency") or payment_entity.get("currency")
+            amount_val = refund_entity.get("amount")
+            if isinstance(amount_val, bool) or not isinstance(amount_val, int) or amount_val <= 0:
+                raise WebhookRejected(
+                    400,
+                    "INVALID_PAYLOAD",
+                    "refund.processed event is missing a positive integer refund amount",
+                )
+        else:
+            currency_val = payment_entity.get("currency") or (
+                refund_entity.get("currency") if refund_entity else None
+            )
+            amount_val = payment_entity.get("amount") or (
+                refund_entity.get("amount") if refund_entity else None
+            )
         currency = str(currency_val).upper() if currency_val else None
-
-        amount_val = payment_entity.get("amount") or (
-            refund_entity.get("amount") if refund_entity else None
-        )
         amount_minor = int(amount_val) if amount_val is not None else None
 
         provider_payment_id = (

@@ -18,23 +18,25 @@
 A full vertical slice is **implemented and verified** (independently re-run, not taken on trust).
 This section is the map of what actually exists:
 
-- **Gates, all green:** `ruff format --check` (219 files), `ruff check` (clean), `mypy --strict`
-  (200 files, clean), `pytest` (**972 passed, 0 failed, 3 explicitly opt-in skips**). Tool versions are locked:
+- **Gates, all green:** `ruff format --check` (461 files), `ruff check` (clean), `mypy --strict`
+  (442 files, clean), `pytest` (**2503 passed, 0 failed, 7 skipped**: 1 existing mock contract case
+  and 6 opt-in live provider/model tests; local PostgreSQL tests enabled). Tool versions are locked:
   ruff 0.16.10, mypy 2.4.0, pytest 9.1.1, hypothesis 6.168.5.
-- **Auxiliary suites, all green:** 7 node web tests (`node --test tests/web.test.mjs`, including §121
-  ARIA accessibility, keyboard contracts, and authenticated live API client integration), 70/70 protocol
+- **Auxiliary suites, all green:** 34 node web tests (`node --test tests/web.test.mjs`, including §121
+  ARIA/keyboard contracts and authenticated client behavior with stubbed HTTP), 70/70 protocol
   adversarial probes, 4/4 concurrency probes, 6/6 test-client privilege probes (including strict unconfigured
   fail-closed verification), 6/6 currency/money probes, 8/8 webhook replay/concurrency probes,
   9/9 SSRF & circuit breaker probes, 6/6 model gateway resilience probes, 8/8 SAGA concurrency probes,
-  audit-chain verifier CLI (`scripts/verify_audit_chain.py --help`), and CycloneDX 1.5 SBOM & SLSA 1.2 provenance generator
+  audit-chain verifier CLI (`scripts/verify_audit_chain.py --help`), and CycloneDX 1.7 SBOM & SLSA 1.2 provenance generator
   (`scripts/generate_sbom.py --verify`).
-- **Backend confirmed present:** 17 domain modules (`Money` + ISO 4217 `currencies` exponent table,
+- **Backend confirmed present:** domain modules (`Money` + ISO 4217 `currencies` exponent table,
   `ActionRequest`, identity, policy, approval with exact 9-field binding (ADR-0007, strengthening §20), SHA-256 chained audit
   ledger with redaction, commerce, multi-item `Cart` (ADR-0006, single-merchant), evidence conflicts,
   payments, decision, safety budgets, tool
   registry, `OutboxEvent`, `SecurityEvent`); application ports, services (`AgentAuthorizationService`,
   `ApprovalService`, `PaymentReconciler` with webhook state-machine guards, `PurchaseOrchestrator`
-  with single-variant and multi-item cart checkout,
+  with single-variant and multi-item cart checkout, owner-fenced execution phases,
+  bounded untouched-checkout recovery, shared daily-spend allocation and reconciliation retries,
   `EventBus`, `AbuseDetector`), background worker runtime (`OutboxDispatcher`, `BackgroundWorker`),
   infrastructure resilience (`CircuitBreaker`, `RetryPolicy`), outbound SSRF filter, `ModelGateway`,
   structured zero-dependency observability (`Tracer`, `Meter`, `GET /api/v1/metrics`), and an
@@ -45,24 +47,29 @@ This section is the map of what actually exists:
 - **Adapters confirmed present:** tenant-partitioned, lock-guarded in-memory repositories AND
   SQLAlchemy 2.0 relational models/repositories (`infrastructure/database/`, verified against
   in-memory SQLite and live PostgreSQL 17 (upgrade/downgrade round-trip + repository persistence)
-  via Alembic migrations `0001_initial_schema` … `0007_order_cancellation_reason`
-  covering all 22 relational tables);
+  via Alembic migrations `0001_initial_schema` … `0016_execution_ownership`
+  covering all 29 relational tables);
   `StripePaymentProvider` and `RazorpayPaymentProvider` with cryptographic HMAC-SHA256 signature
   verification, timestamp tolerance windows, and webhook event normalization; `MockPaymentProvider`;
   `MockDecisionEngine`; protocol adapters ACP/AP2/UAP/x402; atomic single-use approval consumption;
-  idempotency store that raises on payload mismatch; in-process emergency-pause flag returning
-  `EMERGENCY_PAUSE_ACTIVE` on mutating paths.
+  durable tenant/key execution ownership that rejects changed requests and returns stable
+  in-progress/replay results; shared SQL emergency pause with explicit in-memory local mode,
+  returning `EMERGENCY_PAUSE_ACTIVE` on mutating paths.
 - **Frontend confirmed present:** React/TypeScript control center (`apps/web/`) with all 8 demo
-  scenarios of §112 in `scenarioData.ts`, approval context view, kill-switch UI, and full ARIA
-  landmarks/roles and keyboard navigation (§121).
+  fixture scenarios of §112 in `scenarioData.ts`, approval context view, kill-switch UI, and ARIA
+  landmarks/roles and keyboard contracts (§121). These tests are not a complete accessibility audit
+  or a rendered-frontend/running-backend authentication test.
 - **Docs confirmed present:** ADRs, architecture, threat model, standards matrix, runbooks
   (`docs/operations/`, `docs/runbooks/`), `docs/security/autonomous-audit-report.md`.
 - **Still NOT real:** no real model/JEV SDK, no deployed HTTP server, no external security
-  assessment or certification of any kind. Local PostgreSQL and Redis containers, PostgreSQL
-  backup/restore, the Razorpay sandbox order-creation path, and a local Ollama model have been
-  verified. OpenRouter and OrcaRouter live calls remain unverified.
-- **GitHub CI and CodeQL have executed successfully** for the current branch; hosted-provider,
-  deployment, and external-assessment evidence remains separate from local validation.
+  assessment or certification of any kind. Earlier records describe local PostgreSQL/Redis,
+  backup/restore, Razorpay sandbox order creation and local Ollama experiments. This refresh
+  reruns isolated PostgreSQL ownership/schema/migration checks and local mock-provider HTTP tests;
+  it does not rerun live provider/model calls or deployed recovery. OpenRouter and OrcaRouter
+  live calls remain unverified.
+- **Hosted CI and CodeQL results are historical.** This refresh records local gates only;
+  a new hosted run, hosted-provider behavior, deployment and external assessment require
+  their own evidence.
 - A test **enforces §10** for the domain layer (`apps/api/tests/unit/test_architecture_boundaries.py`)
   and the checker tests itself, so it cannot pass vacuously.
 

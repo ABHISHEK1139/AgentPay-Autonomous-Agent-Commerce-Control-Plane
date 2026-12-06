@@ -9,7 +9,7 @@ Updated for G1 security contracts (F-02, F-03, ADR-0008):
 
 Validates invariants AP-004 and AP-017 (§39, §41, §42, §43, §44, §61):
 1. Probe 1 (End-to-End Sandbox Transaction & Provider Mapping):
-   - Real RazorpaySandboxProvider executes order creation.
+   - Concrete RazorpaySandboxProvider executes order creation through a simulated transport.
    - Persistent mapping stores (provider, provider_account_id, provider_order_id, attempt_id, tenant_id).
 2. Probe 2 (Timeout Ambiguity & Reconcile Without Double-Charge - §43):
    - Network timeout maps to PaymentStatus.UNKNOWN (§43).
@@ -91,6 +91,7 @@ def run_probe_1_sandbox_order_creation_and_mapping() -> bool:
         url = req.full_url
         recorded_requests.append({"url": url, "method": req.get_method()})
         if url.endswith("/orders"):
+            payload = json.loads(req.data or b"{}")
             resp_body = {
                 "id": "order_rzp_sandbox_999",
                 "entity": "order",
@@ -101,6 +102,7 @@ def run_probe_1_sandbox_order_creation_and_mapping() -> bool:
                 "receipt": "rcpt_test_01",
                 "status": "created",
                 "attempts": 0,
+                "notes": payload["notes"],
             }
             return 200, json.dumps(resp_body).encode("utf-8"), {"Content-Type": "application/json"}
         return 404, b"{}", {}
@@ -162,7 +164,10 @@ def run_probe_1_sandbox_order_creation_and_mapping() -> bool:
 def run_probe_2_timeout_ambiguity_and_reconciliation() -> bool:
     """Probe 2: Network timeout yields PaymentStatus.UNKNOWN, reconciled without duplicate charge (§43, AP-017)."""
 
+    submitted_methods: list[str] = []
+
     def timeout_transport(req: Request) -> tuple[int, bytes, dict[str, str]]:
+        submitted_methods.append(req.get_method())
         raise TimeoutError("Connection to api.razorpay.com timed out")
 
     provider = RazorpaySandboxProvider(
@@ -184,6 +189,7 @@ def run_probe_2_timeout_ambiguity_and_reconciliation() -> bool:
 
     # 2. Authoritative fetch transport resolves actual state without charging again
     def status_transport(req: Request) -> tuple[int, bytes, dict[str, str]]:
+        submitted_methods.append(req.get_method())
         if "/orders/order_timed_out_1" in req.full_url:
             return (
                 200,
@@ -193,6 +199,13 @@ def run_probe_2_timeout_ambiguity_and_reconciliation() -> bool:
                         "status": "paid",
                         "amount": 50000,
                         "currency": "INR",
+                        "amount_paid": 50000,
+                        "amount_due": 0,
+                        "notes": {
+                            "tenant_id": "tenant_01",
+                            "intent_id": "intent_timeout_01",
+                            "idempotency_key": "idem_timeout_01",
+                        },
                     }
                 ).encode("utf-8"),
                 {},
@@ -202,6 +215,7 @@ def run_probe_2_timeout_ambiguity_and_reconciliation() -> bool:
     provider._transport = status_transport
     fetched = provider.get_payment("tenant_01", "order_timed_out_1")
     assert fetched.status == PaymentStatus.CAPTURED
+    assert submitted_methods == ["POST", "GET"]
     return True
 
 
@@ -460,9 +474,18 @@ def run_probe_5_saga_rollback_on_payment_decline() -> bool:
 
     def decline_transport(req: Request) -> tuple[int, bytes, dict[str, str]]:
         if req.full_url.endswith("/orders"):
+            payload = json.loads(req.data or b"{}")
             return (
                 200,
-                json.dumps({"id": "order_declined_1", "status": "failed"}).encode("utf-8"),
+                json.dumps(
+                    {
+                        "id": "order_declined_1",
+                        "status": "failed",
+                        "amount": payload["amount"],
+                        "currency": payload["currency"],
+                        "notes": payload["notes"],
+                    }
+                ).encode("utf-8"),
                 {},
             )
         return 404, b"{}", {}

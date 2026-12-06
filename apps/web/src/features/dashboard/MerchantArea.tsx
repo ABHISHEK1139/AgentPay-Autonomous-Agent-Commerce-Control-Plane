@@ -1,6 +1,7 @@
 import React from "react";
 import { Badge } from "../../components/ui/Badge";
 import { Card } from "../../components/ui/Card";
+import { formatMinorCurrency } from "../../services/money";
 import { MOCK_MERCHANT_PRODUCTS } from "../../services/mockData";
 
 export const MerchantArea: React.FC = () => {
@@ -58,7 +59,7 @@ export const MerchantArea: React.FC = () => {
                   </td>
                   <td className="px-4 py-3 capitalize text-slate-600">{prod.category}</td>
                   <td className="px-4 py-3 font-mono font-bold text-slate-900">
-                    ₹{(prod.priceMinor / 100).toLocaleString("en-IN", { minimumFractionDigits: 2 })}
+                    {formatMinorCurrency(prod.priceMinor, prod.currency)}
                   </td>
                   <td className="px-4 py-3 font-mono">
                     <span className={prod.inventoryAvailable === 0 ? "text-rose-600 font-bold" : "text-emerald-700 font-bold"}>

@@ -146,7 +146,7 @@ test("Control Center Live API authenticated integration and fallbacks per §14, 
 
   // 1. Initial configuration in demo mode
   assert.equal(service.isDemoMode, true);
-  assert.equal(service.tenantId, "tenant_01");
+  assert.equal(service.tenantId, "");
 
   // 2. Configure live API credentials and base URL
   service.setDemoMode(false);
@@ -272,17 +272,19 @@ test("Control Center Live API authenticated integration and fallbacks per §14, 
     assert.equal(liveItem.who.principalId, "usr_live_88");
     assert.notEqual(liveItem.who.principalId, "usr_buyer_42");
     assert.notEqual(liveItem.who.agentId, "ag_procure_01");
-    assert.ok(Array.isArray(liveItem.risk.factors), "risk.factors must be defined as an array");
+    assert.equal(liveItem.risk.factors, null, "Unreported risk factors must remain unknown");
     assert.ok(
       typeof liveItem.howMuch.formatted === "string" &&
         liveItem.howMuch.formatted.length > 0 &&
         !liveItem.howMuch.formatted.includes("NaN"),
       "howMuch.formatted must be a valid formatted currency string"
     );
-    assert.equal(typeof liveItem.policy.singleActionLimitMinor, "number");
-    assert.equal(typeof liveItem.policy.currentDailySpentMinor, "number");
-    assert.equal(typeof liveItem.policy.dailyLimitMinor, "number");
-    assert.ok(liveItem.merchant.merchantId && liveItem.product.sku && liveItem.recommendation.rationale);
+    assert.equal(liveItem.policy.singleActionLimitMinor, null);
+    assert.equal(liveItem.policy.currentDailySpentMinor, null);
+    assert.equal(liveItem.policy.dailyLimitMinor, null);
+    assert.equal(liveItem.merchant.merchantId, "merch_live_01");
+    assert.equal(liveItem.product.sku, null);
+    assert.equal(liveItem.recommendation.rationale, null);
     assert.equal(calls[2].url, "http://localhost:8000/api/v1/approvals");
 
     // Probe metrics
@@ -302,21 +304,15 @@ test("Control Center Live API authenticated integration and fallbacks per §14, 
     globalThis.fetch = originalFetch;
   }
 
-  // 5. Test resilient fallback when backend is completely unreachable
+  // F-47: offline live panels are unavailable; fixture/cache fallbacks conceal failures.
   globalThis.fetch = async () => {
     throw new Error("Network connection refused");
   };
 
   try {
-    const fallbackStatus = await service.getEmergencyState();
-    assert.ok(typeof fallbackStatus.isPaused === "boolean");
-
-    const fallbackApprovals = await service.getApprovals();
-    assert.ok(Array.isArray(fallbackApprovals));
-    assert.ok(fallbackApprovals.length > 0);
-
-    const fallbackMetrics = await service.getMetrics();
-    assert.ok(fallbackMetrics.demo === true || fallbackMetrics.status === "healthy");
+    await assert.rejects(() => service.getEmergencyState(), /Live emergency status unavailable/);
+    await assert.rejects(() => service.getApprovals(), /Live approvals unavailable/);
+    await assert.rejects(() => service.getMetrics(), /Live metrics unavailable/);
   } finally {
     globalThis.fetch = originalFetch;
   }
@@ -329,6 +325,7 @@ test("Live emergency mutations never fabricate success when the API is unreachab
   service.setDemoMode(false);
   service.setBaseUrl("http://localhost:8000");
   service.setAuthToken("tok_admin_live_123");
+  service.setTenantId("tenant_live_alpha");
   globalThis.fetch = async () => {
     throw new Error("Network connection refused");
   };
@@ -338,7 +335,7 @@ test("Live emergency mutations never fabricate success when the API is unreachab
       () => service.triggerEmergencyPause("sec_operator_01", "containment"),
       /Emergency pause could not reach the live API/
     );
-    assert.equal((await service.getEmergencyState()).isPaused, false);
+    await assert.rejects(() => service.getEmergencyState(), /Live emergency status unavailable/);
 
     service.setDemoMode(true);
     await service.triggerEmergencyPause("sec_operator_01", "local drill");
@@ -347,7 +344,7 @@ test("Live emergency mutations never fabricate success when the API is unreachab
       () => service.triggerEmergencyResume("sec_operator_01"),
       /Emergency resume could not reach the live API/
     );
-    assert.equal((await service.getEmergencyState()).isPaused, true);
+    await assert.rejects(() => service.getEmergencyState(), /Live emergency status unavailable/);
   } finally {
     globalThis.fetch = originalFetch;
   }
@@ -357,16 +354,26 @@ test("Approval resolution grants then executes on live API and never fabricates 
   const { ControlCenterApiService } = await import("../src/services/api.ts");
   const originalFetch = globalThis.fetch;
 
-  const configure = (svc) => {
+  const configure = async (svc) => {
     svc.setDemoMode(false);
     svc.setBaseUrl("http://localhost:8000");
     svc.setAuthToken("tok_admin_live_123");
+    svc.setTenantId("tenant_live_alpha");
+    // F-47: live decisions must use the current server queue, never seeded demo IDs.
+    const savedFetch = globalThis.fetch;
+    globalThis.fetch = async () => ({ ok: true, json: async () => ({ approvals: [{
+      approval_id: "app_mon_991", tenant_id: "tenant_live_alpha", status: "PENDING",
+      action_id: "act_mon_4k_991", action_version: 1, amount_minor: 800000, currency: "INR",
+      agent_id: "ag_live_77", principal_id: "usr_live_88", merchant_id: "merch_live_01",
+      resource_id: "prod_mon_4k", variant_id: "var_mon_27_ips",
+    }] }) });
+    try { await svc.getApprovals(); } finally { globalThis.fetch = savedFetch; }
     return svc;
   };
 
   // Case 1: backend grants and executes → exactly one grant and one execute call
   {
-    const service = configure(new ControlCenterApiService());
+    const service = await configure(new ControlCenterApiService());
     const calls = [];
     globalThis.fetch = async (url, options = {}) => {
       calls.push({ url: String(url), options });
@@ -424,7 +431,7 @@ test("Approval resolution grants then executes on live API and never fabricates 
 
   // Case 2: backend rejects the grant → fail closed, no execution attempt, no local fabrication
   {
-    const service = configure(new ControlCenterApiService());
+    const service = await configure(new ControlCenterApiService());
     const calls = [];
     globalThis.fetch = async (url, options = {}) => {
       calls.push({ url: String(url), options });
@@ -450,7 +457,7 @@ test("Approval resolution grants then executes on live API and never fabricates 
 
   // Case 3: grant succeeds but execution is refused by the backend → surfaced, not hidden
   {
-    const service = configure(new ControlCenterApiService());
+    const service = await configure(new ControlCenterApiService());
     globalThis.fetch = async (url) => {
       if (String(url).endsWith("/approve")) {
         return { ok: true, status: 200, json: async () => ({ status: "APPROVED" }) };
@@ -473,7 +480,7 @@ test("Approval resolution grants then executes on live API and never fabricates 
 
   // Case 4: execute HTTP failure after grant → explicit rejection with the error code
   {
-    const service = configure(new ControlCenterApiService());
+    const service = await configure(new ControlCenterApiService());
     globalThis.fetch = async (url) => {
       if (String(url).endsWith("/approve")) {
         return { ok: true, status: 200, json: async () => ({ status: "APPROVED" }) };

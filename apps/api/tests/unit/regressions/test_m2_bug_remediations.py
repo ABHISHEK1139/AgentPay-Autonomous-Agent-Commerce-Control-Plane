@@ -385,8 +385,10 @@ def test_bug08_acp_session_model_normalizes_naive_sqlite_datetimes() -> None:
 def test_bug09_razorpay_sandbox_attempt_to_provider_id_mapping() -> None:
     """BUG-09: RazorpaySandboxProvider maps internal attempt_id to provider order/payment IDs."""
     called_urls: list[str] = []
+    capture_completed = False
 
     def mock_transport(req: Any) -> tuple[int, bytes, dict[str, str]]:
+        nonlocal capture_completed
         called_urls.append(f"{req.get_method()} {req.full_url}")
         if req.get_method() == "POST" and req.full_url.endswith("/orders"):
             return (
@@ -397,7 +399,11 @@ def test_bug09_razorpay_sandbox_attempt_to_provider_id_mapping() -> None:
                         "amount": 15000,
                         "currency": "INR",
                         "status": "created",
-                        "notes": {"tenant_id": "tenant_01", "intent_id": "int_09"},
+                        "notes": {
+                            "tenant_id": "tenant_01",
+                            "intent_id": "int_09",
+                            "idempotency_key": "idem_09",
+                        },
                     }
                 ).encode("utf-8"),
                 {},
@@ -411,7 +417,11 @@ def test_bug09_razorpay_sandbox_attempt_to_provider_id_mapping() -> None:
                         "amount": 15000,
                         "currency": "INR",
                         "status": "created",
-                        "notes": {"tenant_id": "tenant_01", "intent_id": "int_09"},
+                        "notes": {
+                            "tenant_id": "tenant_01",
+                            "intent_id": "int_09",
+                            "idempotency_key": "idem_09",
+                        },
                     }
                 ).encode("utf-8"),
                 {},
@@ -419,15 +429,53 @@ def test_bug09_razorpay_sandbox_attempt_to_provider_id_mapping() -> None:
         if req.get_method() == "GET" and req.full_url.endswith("/orders/order_RzpBug09/payments"):
             return (
                 200,
-                json.dumps({"items": [{"id": "pay_RealRzp09", "status": "authorized"}]}).encode(
-                    "utf-8"
-                ),
+                json.dumps(
+                    {
+                        "items": [
+                            {
+                                "id": "pay_RealRzp09",
+                                "order_id": "order_RzpBug09",
+                                "status": "authorized",
+                                "amount": 15000,
+                                "currency": "INR",
+                                "notes": {"tenant_id": "tenant_01"},
+                            }
+                        ]
+                    }
+                ).encode("utf-8"),
+                {},
+            )
+        if req.get_method() == "GET" and req.full_url.endswith("/payments/pay_RealRzp09"):
+            return (
+                200,
+                json.dumps(
+                    {
+                        "id": "pay_RealRzp09",
+                        "order_id": "order_RzpBug09",
+                        "amount": 15000,
+                        "currency": "INR",
+                        "status": "captured" if capture_completed else "authorized",
+                        "notes": {
+                            "tenant_id": "tenant_01",
+                            "intent_id": "int_09",
+                            "idempotency_key": "idem_09",
+                        },
+                    }
+                ).encode("utf-8"),
                 {},
             )
         if req.get_method() == "POST" and req.full_url.endswith("/payments/pay_RealRzp09/capture"):
+            capture_completed = True
             return (
                 200,
-                json.dumps({"id": "pay_RealRzp09", "status": "captured"}).encode("utf-8"),
+                json.dumps(
+                    {
+                        "id": "pay_RealRzp09",
+                        "amount": 15000,
+                        "currency": "INR",
+                        "status": "captured",
+                    }
+                ).encode("utf-8"),
                 {},
             )
         return 404, b"{}", {}

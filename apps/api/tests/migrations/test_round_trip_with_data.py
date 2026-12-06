@@ -34,11 +34,14 @@ def get_alembic_config(db_url: str) -> Config:
     return config
 
 
-def test_migration_round_trip_with_synthetic_data_sqlite(tmp_path: Path) -> None:
+def test_migration_round_trip_with_synthetic_data_sqlite(
+    tmp_path: Path, request: pytest.FixtureRequest
+) -> None:
     """Alembic 0001 -> seed -> head -> seed post-0001 -> 0001 -> head preserves data without loss on SQLite."""
     db_file = tmp_path / "round_trip_data.db"
     db_url = f"sqlite:///{db_file.as_posix()}"
     engine = create_engine(db_url)
+    request.addfinalizer(engine.dispose)
     config = get_alembic_config(db_url)
 
     # 1. Upgrade to 0001_initial_schema
@@ -198,7 +201,7 @@ def test_migration_round_trip_with_synthetic_data_sqlite(tmp_path: Path) -> None
 
 
 @pytest.mark.postgres
-def test_migration_round_trip_with_synthetic_data_postgres() -> None:
+def test_migration_round_trip_with_synthetic_data_postgres(request: pytest.FixtureRequest) -> None:
     """Alembic round-trip migration verification with synthetic rows against live PostgreSQL."""
     pg_url = os.environ.get(
         "POSTGRES_TEST_URL",
@@ -206,6 +209,7 @@ def test_migration_round_trip_with_synthetic_data_postgres() -> None:
     )
     try:
         engine = create_engine(pg_url, connect_args={"connect_timeout": 2})
+        request.addfinalizer(engine.dispose)
         with engine.connect() as conn:
             conn.execute(text("SELECT 1"))
     except Exception as exc:

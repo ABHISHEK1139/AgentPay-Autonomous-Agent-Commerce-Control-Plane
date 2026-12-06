@@ -3,12 +3,16 @@
 from __future__ import annotations
 
 import threading
+import time
 import uuid
 from datetime import UTC, datetime, timedelta
 from typing import Any
 
 from sqlalchemy import select
+from sqlalchemy.dialects.postgresql import insert as pg_insert
+from sqlalchemy.dialects.sqlite import insert as sqlite_insert
 from sqlalchemy.orm import Session, sessionmaker
+from sqlalchemy.sql.dml import Insert
 
 from agentpay.application.ports.audit_port import AuditLedger
 from agentpay.domain.audit import (
@@ -18,7 +22,7 @@ from agentpay.domain.audit import (
     AuditHasher,
     SensitiveFieldRedactor,
 )
-from agentpay.domain.errors import InvalidAuditEventError
+from agentpay.domain.errors import DependencyUnavailableError, InvalidAuditEventError
 from agentpay.infrastructure.database.models.audit import AuditEventModel
 from agentpay.infrastructure.database.repositories.base import BaseSqlAlchemyRepository
 
@@ -38,8 +42,42 @@ class SqlAlchemyAuditRepository(BaseSqlAlchemyRepository, AuditLedger):
             return self._tenant_locks[tenant_id]
 
     def append(self, event: AuditEvent) -> None:
-        """Append an audit event directly to the repository."""
+        """Append a pre-hashed event only when it extends the verified current head."""
         with self._get_tenant_lock(event.tenant_id), self._session() as session:
+            latest = session.scalar(
+                select(AuditEventModel)
+                .where(AuditEventModel.tenant_id == event.tenant_id)
+                .order_by(AuditEventModel.timestamp.desc(), AuditEventModel.event_id.desc())
+                .limit(1)
+            )
+            expected_previous = latest.event_hash if latest is not None else GENESIS_HASH
+            if event.previous_event_hash != expected_previous:
+                raise InvalidAuditEventError("Audit event does not extend the current chain head")
+            if latest is not None:
+                latest_timestamp = latest.timestamp
+                if latest_timestamp.tzinfo is None:
+                    latest_timestamp = latest_timestamp.replace(tzinfo=UTC)
+                if event.timestamp <= latest_timestamp:
+                    raise InvalidAuditEventError("Audit event timestamp must follow the chain head")
+
+            redacted_data = SensitiveFieldRedactor.redact(event.data)
+            if redacted_data != event.data:
+                raise InvalidAuditEventError(
+                    "Audit event contains sensitive fields that are not redacted"
+                )
+            expected_hash = AuditHasher.compute_event_hash(
+                event_data=event.data,
+                previous_hash=event.previous_event_hash,
+                actor=event.actor,
+                event_type=event.event_type.value,
+                timestamp=event.timestamp,
+                tenant_id=event.tenant_id,
+                agent_id=event.agent_id,
+                action_id=event.action_id,
+                trace_id=event.trace_id,
+            )
+            if event.event_hash != expected_hash:
+                raise InvalidAuditEventError("Audit event hash does not match its content")
             session.add(AuditEventModel.from_domain(event))
             session.commit()
 
@@ -66,6 +104,14 @@ class SqlAlchemyAuditRepository(BaseSqlAlchemyRepository, AuditLedger):
             models = session.scalars(stmt).all()
             return [m.to_domain() for m in models]
 
+    @staticmethod
+    def _event_insert(session: Session, event: AuditEvent) -> Insert:
+        values = AuditEventModel.from_domain(event).__dict__
+        values.pop("_sa_instance_state", None)
+        if session.get_bind().dialect.name == "postgresql":
+            return pg_insert(AuditEventModel).values(**values)
+        return sqlite_insert(AuditEventModel).values(**values)
+
     def record_event(
         self,
         event_type: AuditEventType | str,
@@ -90,57 +136,68 @@ class SqlAlchemyAuditRepository(BaseSqlAlchemyRepository, AuditLedger):
         redacted_data = SensitiveFieldRedactor.redact(data)
         event_id = f"evt_{uuid.uuid4().hex[:16]}"
 
-        with self._get_tenant_lock(tenant_id), self._session() as session:
-            stmt = (
-                select(AuditEventModel)
-                .where(AuditEventModel.tenant_id == tenant_id)
-                .order_by(AuditEventModel.timestamp.desc(), AuditEventModel.event_id.desc())
-                .limit(1)
-            )
-            latest = session.scalar(stmt)
-            previous_hash = latest.event_hash if latest is not None else GENESIS_HASH
-
-            now = datetime.now(UTC)
-            if latest is not None and latest.timestamp is not None:
-                latest_ts = (
-                    latest.timestamp
-                    if latest.timestamp.tzinfo is not None
-                    else latest.timestamp.replace(tzinfo=UTC)
+        for attempt in range(64):
+            with self._get_tenant_lock(tenant_id), self._session() as session:
+                stmt = (
+                    select(AuditEventModel)
+                    .where(AuditEventModel.tenant_id == tenant_id)
+                    .order_by(AuditEventModel.timestamp.desc(), AuditEventModel.event_id.desc())
+                    .limit(1)
                 )
-                if now <= latest_ts:
-                    now = latest_ts + timedelta(microseconds=1)
+                latest = session.scalar(stmt)
+                previous_hash = latest.event_hash if latest is not None else GENESIS_HASH
 
-            event_hash = AuditHasher.compute_event_hash(
-                event_data=redacted_data,
-                previous_hash=previous_hash,
-                actor=actor,
-                event_type=resolved_type.value,
-                timestamp=now,
-                tenant_id=tenant_id,
-                agent_id=agent_id,
-                action_id=action_id,
-                trace_id=trace_id,
-            )
+                now = datetime.now(UTC)
+                if latest is not None and latest.timestamp is not None:
+                    latest_ts = (
+                        latest.timestamp
+                        if latest.timestamp.tzinfo is not None
+                        else latest.timestamp.replace(tzinfo=UTC)
+                    )
+                    if now <= latest_ts:
+                        now = latest_ts + timedelta(microseconds=1)
 
-            event = AuditEvent(
-                event_id=event_id,
-                tenant_id=tenant_id,
-                actor=actor,
-                event_type=resolved_type,
-                timestamp=now,
-                data=redacted_data,
-                previous_event_hash=previous_hash,
-                event_hash=event_hash,
-                agent_id=agent_id,
-                action_id=action_id,
-                request_id=request_id,
-                correlation_id=correlation_id,
-                trace_id=trace_id,
-                version=1,
-            )
-            session.add(AuditEventModel.from_domain(event))
-            session.commit()
-            return event
+                event_hash = AuditHasher.compute_event_hash(
+                    event_data=redacted_data,
+                    previous_hash=previous_hash,
+                    actor=actor,
+                    event_type=resolved_type.value,
+                    timestamp=now,
+                    tenant_id=tenant_id,
+                    agent_id=agent_id,
+                    action_id=action_id,
+                    trace_id=trace_id,
+                )
+
+                event = AuditEvent(
+                    event_id=event_id,
+                    tenant_id=tenant_id,
+                    actor=actor,
+                    event_type=resolved_type,
+                    timestamp=now,
+                    data=redacted_data,
+                    previous_event_hash=previous_hash,
+                    event_hash=event_hash,
+                    agent_id=agent_id,
+                    action_id=action_id,
+                    request_id=request_id,
+                    correlation_id=correlation_id,
+                    trace_id=trace_id,
+                    version=1,
+                )
+                insert_stmt = (
+                    self._event_insert(session, event)
+                    .on_conflict_do_nothing(  # type: ignore[attr-defined]
+                        index_elements=["tenant_id", "previous_event_hash"]
+                    )
+                    .returning(AuditEventModel.event_id)
+                )
+                if session.execute(insert_stmt).scalar_one_or_none() is not None:
+                    return event
+                session.rollback()
+            time.sleep(0.001 * (attempt + 1))
+
+        raise DependencyUnavailableError("Audit ledger is currently unavailable")
 
     def get_events(
         self,

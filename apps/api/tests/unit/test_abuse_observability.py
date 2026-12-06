@@ -5,6 +5,8 @@ from __future__ import annotations
 from datetime import UTC, datetime, timedelta
 from unittest.mock import MagicMock
 
+import pytest
+
 from agentpay.adapters.in_memory.audit_ledger import InMemoryAuditLedger
 from agentpay.adapters.in_memory.identity_repository import (
     InMemoryAgentRepository,
@@ -215,6 +217,26 @@ def test_meter_counter_and_histogram() -> None:
     assert 'http_requests_total{method="GET",status="200"} 3.0' in prom_text
     assert "# TYPE request_latency_seconds histogram" in prom_text
     assert "request_latency_seconds_sum" in prom_text
+
+
+def test_histogram_memory_does_not_grow_with_observation_count() -> None:
+    histogram = Meter("bounded_metrics").create_histogram("latency_seconds")
+    for value in range(10_000):
+        histogram.record(value / 1000, {"route": "/actions"})
+
+    records = histogram._records
+    assert len(records) == 1
+    state = next(iter(records.values()))
+    retained: object = state
+    assert not isinstance(retained, list), "histogram must not retain every observation"
+    assert state.count == 10_000
+    assert state.sum == pytest.approx(49_995.0)
+    assert state.bucket_counts[0.005] == 6
+    assert state.bucket_counts[0.01] == 5
+    collected = histogram.collect()[0]
+    assert collected["buckets"][0.005] == 6
+    assert collected["buckets"][0.01] == 11
+    assert collected["count"] == 10_000
 
 
 def test_api_metrics_endpoint() -> None:

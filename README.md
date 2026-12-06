@@ -13,22 +13,49 @@
   <a href="https://www.python.org/"><img src="https://img.shields.io/badge/python-3.12%2B-blue.svg" alt="Python 3.12+"></a>
   <a href="https://mypy-lang.org/"><img src="https://img.shields.io/badge/mypy-strict-brightgreen.svg" alt="Mypy Strict"></a>
   <a href="https://github.com/astral-sh/ruff"><img src="https://img.shields.io/badge/code_style-ruff-black.svg" alt="Ruff"></a>
-  <a href="apps/api/tests/"><img src="https://img.shields.io/badge/pytest-1417_passed%20%7C%208_skipped-brightgreen.svg" alt="Pytest 1417 passed, 8 skipped"></a>
+  <a href="apps/api/tests/"><img src="https://img.shields.io/badge/pytest-2503_passed%20%7C%207_skipped-brightgreen.svg" alt="Pytest 2503 passed, 7 skipped"></a>
   <a href="tests/adversarial/"><img src="https://img.shields.io/badge/adversarial_harnesses-17%2F17_passed-brightgreen.svg" alt="17/17 Adversarial Suites Passed"></a>
   <a href="tests/adversarial/stress_test_protocols.py"><img src="https://img.shields.io/badge/protocol_probes-70%2F70_passed-brightgreen.svg" alt="70/70 Protocol Probes"></a>
   <a href="scripts/test_api_live.py"><img src="https://img.shields.io/badge/live_socket_tests-27%2F27_passed-brightgreen.svg" alt="27 Live Socket Tests"></a>
-  <a href="tests/web.test.mjs"><img src="https://img.shields.io/badge/web_accessibility-9_passed-brightgreen.svg" alt="Web Accessibility"></a>
+  <a href="tests/web.test.mjs"><img src="https://img.shields.io/badge/web_contracts-34_passed-brightgreen.svg" alt="34 Web Contract Tests Passed"></a>
   <a href="dist/security/sbom.cyclonedx.json"><img src="https://img.shields.io/badge/SBOM-CycloneDX_1.7-blue.svg" alt="CycloneDX 1.7"></a>
   <a href="dist/security/provenance.slsa.json"><img src="https://img.shields.io/badge/SLSA-Level_1.2-blue.svg" alt="SLSA 1.2"></a>
   <a href="LICENSE"><img src="https://img.shields.io/badge/license-Apache_2.0-blue.svg" alt="License Apache 2.0"></a>
 </p>
 
 > **AI Safety Challenge Jury Executive Summary**:  
-> AgentPay is an open-source, industrial-grade **commerce control plane for autonomous AI agents**. When autonomous agents are granted tool-use capabilities to browse markets, book services, and execute purchases, traditional security models collapse: prompt injections in merchant copy can hijack agent intent, model hallucinations can trigger runaway loops, and floating-point errors can introduce financial vulnerabilities.
+> AgentPay is an open-source **commerce control plane for autonomous AI agents**. Connecting agents to purchasing tools creates risks: merchant content can contain prompt injection, software loops can repeat financial requests, and imprecise arithmetic can corrupt spending controls.
 > 
-> AgentPay solves this by positioning AI models **strictly below the authorization boundary**. AI agents may propose intent through a canonical `ActionRequest`, but they have **zero authority** over spending caps, permissions, or payment execution. Every transaction is governed by deterministic policy evaluation, exact 9-field cryptographic human-approval binding, atomic single-use tokens, automated SAGA rollback compensations, integer-only ISO 4217 minor unit arithmetic, and tamper-evident SHA-256 audit chaining.
+> AgentPay positions AI models **strictly below the authorization boundary**. AI agents propose actions through a canonical `ActionRequest`; deterministic authorization controls their spending and execution. Transactions undergo deterministic policy evaluation, and actions requiring human review additionally use exact nine-field server-side approval binding and atomic single-use consumption. Payment orchestration uses explicit compensation, integer-only ISO 4217 minor units, and tamper-evident SHA-256 audit chaining.
 > 
-> **Operational Status (§151)**: AgentPay ships in **sandbox / simulation mode only**. Live-money execution is disabled by default. All payment interactions use verified sandboxed or mock provider adapters. Zero PAN/CVV cardholder data is ever stored.
+> **Operational Status (§151)**: AgentPay ships with sandbox, test-mode, and mock payment adapters. Autonomous live-money execution is disabled by default. The verification in this change uses synthetic data and simulated provider responses; it does not establish deployed operation or live-provider behavior. Card numbers and CVVs are outside the intended storage scope.
+
+### Checkout reliability and recovery
+
+Purchase execution uses durable tenant/key ownership before spending allocation, stock
+reservation, approval consumption or provider submission. Identical concurrent requests
+receive HTTP **409 `IDEMPOTENCY_IN_PROGRESS`** with `Retry-After: 2`, then replay the stored
+result when available. Changed requests remain idempotency conflicts. Ownership does not
+expire into permission to submit another charge.
+
+Both worker runtimes sweep stale cart checkouts in bounded batches. Only a durably untouched
+owner can be cancelled and its matching cart claim released. Checkouts that may already own
+resources or have reached a provider remain blocked for reconciliation; a missing local payment
+row does not prove non-submission. The existing payment observer persists retry budgets,
+backoff and generation fences across SQL-backed worker restarts, including `AUTHORIZED`
+payments awaiting capture or failure. Polling never issues capture requests.
+
+Apply migrations through `0016_execution_ownership` before running the updated API/worker.
+The CLI injects the configured shared stores. Custom worker construction must supply those
+stores explicitly; in-memory adapters do not coordinate separate processes. See
+[ADR-0033](docs/decisions/ADR-0033-durable-purchase-execution-ownership.md), the
+[reconciliation runbook](docs/runbooks/03-payment-timeout-reconciliation-runbook.md), and
+[known limitations](docs/engineering/known-limitations.md) for the recovery boundary.
+
+Guarded SQL cart acquisition requires the cart and execution repositories to share the same
+Engine and a real transaction. AUTOCOMMIT and mismatched binds fail closed before cart mutation.
+Fresh requests are authorized before acquiring an execution key; approval context is authorized
+before its stored purpose is read or compared.
 
 ---
 
@@ -41,7 +68,7 @@
 - [3. The AgentPay Safety Approach: Deep Breakdown](#3-the-agentpay-safety-approach-deep-breakdown)
   - [3.1 AI Strictly Below the Authorization Boundary](#31-ai-strictly-below-the-authorization-boundary)
   - [3.2 Deterministic Policy Layer & Hard Spend Envelopes](#32-deterministic-policy-layer--hard-spend-envelopes)
-  - [3.3 Exact 9-Field Cryptographic Human Approval Binding](#33-exact-9-field-cryptographic-human-approval-binding)
+  - [3.3 Exact Nine-Field Server-Side Approval Binding](#33-exact-nine-field-server-side-approval-binding)
   - [3.4 Atomic Single-Use Tokens & Replay Defense](#34-atomic-single-use-tokens--replay-defense)
   - [3.5 Distributed SAGA Orchestration & Compensations](#35-distributed-saga-orchestration--compensations)
   - [3.6 Integer Minor Units & ISO 4217 Invariants](#36-integer-minor-units--iso-4217-invariants)
@@ -49,7 +76,7 @@
   - [3.8 Infrastructure Resilience, SSRF Filter & Circuit Breakers](#38-infrastructure-resilience-ssrf-filter--circuit-breakers)
   - [3.9 Anti-Replay Webhook HMAC Verification](#39-anti-replay-webhook-hmac-verification)
   - [3.10 Tamper-Evident SHA-256 Chained Audit Ledger](#310-tamper-evident-sha-256-chained-audit-ledger)
-  - [3.11 Multi-Tenant Isolation & Zero Data Leakage](#311-multi-tenant-isolation--zero-data-leakage)
+  - [3.11 Multi-Tenant Isolation](#311-multi-tenant-isolation)
   - [3.12 Emergency Kill Switch & Operational Controls](#312-emergency-kill-switch--operational-controls)
 - [4. Protocol Interoperability (ACP, AP2, UAP, x402)](#4-protocol-interoperability-acp-ap2-uap-x402)
 - [5. Supporting Evidence & Empirical Verification](#5-supporting-evidence--empirical-verification)
@@ -83,7 +110,7 @@ As LLMs evolve from text generation to autonomous agentic tool execution, they a
 | **Catalog & Price Drift Exploitation** | Merchant modifies price or currency between agent quote and checkout settlement. | Pre-flight price and stock conflict verification; immediate halt on price drift or stock depletion (§30, ADR-0006). |
 | **Floating-Point Arithmetic Vulnerabilities** | Rounding errors (`0.1 + 0.2 != 0.3`) accumulate in currency conversions, causing ledger drift or fractional exploits. | Integer-only minor units (paise, cents, yen) mapped to ISO 4217 exponent tables; zero IEEE 754 float in financial math (§122). |
 | **Privilege Escalation & Category Bypass** | Agent attempts to purchase restricted items by reclassifying categories or widening its own permissions. | AI sits strictly below the authorization boundary; deterministic policy engine verifies merchant whitelists and scopes (§14–§19). |
-| **Approval Hijacking & Parameter Tampering** | Human approves a ₹1,000 purchase; malicious agent mutates amount to ₹100,000 or switches recipient merchant. | Exact 9-field cryptographic approval binding (ADR-0007); any mutated field invalidates the approval token fail-closed. |
+| **Approval Hijacking & Parameter Tampering** | Human approves a ₹1,000 purchase; malicious agent mutates amount to ₹100,000 or switches recipient merchant. | Exact nine-field server-side approval binding (ADR-0007); a mismatched field causes execution to fail closed. |
 | **Webhook Replay & Double-Capture** | Network retries or replayed webhook events cause duplicate payment captures or double inventory refunds. | Raw-byte HMAC-SHA256 signature verification, provider-specific timestamp bounds (Razorpay 86,400s/300s, Stripe 300s/30s), durable DB-backed replay locking returning `200 DUPLICATE`, and `202 QUARANTINED` for unmapped events (ADR-0008, §42, §43). |
 
 ### The Core Axiom
@@ -137,8 +164,8 @@ AgentPay is structured as a **modular monolith** adhering to strict Clean / Hexa
                                               ▼
  ┌─────────────────────────────────────────────────────────────────────────────────────────┐
  │                       DETERMINISTIC AUTHORIZATION & POLICY ENGINE                       │
- │   • Hard Spending Caps (Per-tx, Daily, Monthly) • Category & Merchant Whitelisting      │
- │   • Velocity & Loop Abuse Detection            • Progressive Autonomy Enforcement       │
+│   • Hard Spending Caps (Per-tx, UTC Day)        • Category & Merchant Whitelisting      │
+ │   • Velocity & Loop Abuse Detection            • Capability & Spend-Limit Enforcement  │
  └─────────────────────────────────────┬───────────────────────────────────────────────────┘
                                        │
                       ┌────────────────┴────────────────┐
@@ -147,7 +174,7 @@ AgentPay is structured as a **modular monolith** adhering to strict Clean / Hexa
                       ▼                                 ▼
          ┌─────────────────────────┐       ┌──────────────────────────────────────────────┐
          │ Immediate Execution     │       │ HUMAN-IN-THE-LOOP APPROVAL GATEWAY           │
-         │ Authorization Granted   │       │ • Exact 9-Field Cryptographic Binding        │
+         │ Authorization Granted   │       │ • Exact Nine-Field Server-Side Binding       │
          └────────────┬────────────┘       │ • Single-Use Atomic Token Consumption        │
                       │                    └──────────────────────┬───────────────────────┘
                       │                                           │ Approved by Human Principal
@@ -219,18 +246,14 @@ flowchart TD
 The policy engine operates entirely on deterministic business logic and arithmetic invariants (§18, §19, §65):
 
 - **Transaction Ceilings**: Hard limits on single purchases (e.g., maximum ₹2,000 without human approval).
-- **Rolling Time Windows**: 24-hour and 30-day cumulative spending limits enforced in the transaction datastore.
+- **UTC Calendar-Day Budgets**: Daily spending is allocated through the shared ledger when SQL storage is configured. Rolling 24-hour and monthly limits are not implemented.
 - **Category Whitelists**: Restricts agents to approved merchant categories (e.g., `OFFICE_SUPPLIES`, `CLOUD_SERVICES`).
-- **Progressive Autonomy**: Four escalating autonomy tiers (§152):
-  1. `READ_ONLY`: Search and compare only.
-  2. `ASSISTED`: Prepare carts; all checkouts require human initiation.
-  3. `SUPERVISED`: Autonomous actions allowed under micro-thresholds (e.g., < ₹500); all others gated.
-  4. `BOUNDED_AUTONOMOUS`: Autonomous execution within strict pre-funded envelopes.
+- **Progressive Autonomy Target**: §152 defines `READ_ONLY` → `ASSISTED` → `SUPERVISED` → `BOUNDED_AUTONOMOUS`. The current request's `authorization_mode` describes requested authority; registered capabilities, deterministic policy, spend limits, and exact approval binding enforce execution. A complete persisted per-tenant/per-agent four-tier lifecycle is still future work.
 
-### 3.3 Exact 9-Field Cryptographic Human Approval Binding
+### 3.3 Exact Nine-Field Server-Side Approval Binding
 
 <p align="center">
-  <img src="docs/assets/approval-binding-lifecycle.svg" alt="Exact 9-Field Cryptographic Human Approval Binding Lifecycle" width="100%">
+  <img src="docs/assets/approval-binding-lifecycle.svg" alt="Exact Nine-Field Server-Side Approval Binding Lifecycle" width="100%">
 </p>
 
 When an action requires human review, AgentPay issues an `Approval` bound to **exactly 9 contextual parameters** (ADR-0007, strengthening §20):
@@ -270,8 +293,9 @@ When an action requires human review, AgentPay issues an `Approval` bound to **e
 ### 3.4 Atomic Single-Use Tokens & Replay Defense
 
 Human approval is an atomic credential:
+
 - **State Machine Protection**: Approvals transition strictly from `PENDING` → `APPROVED` → `CONSUMED` (or `REJECTED` / `EXPIRED`).
-- **Single-Use Consumption**: Once an approval is consumed to execute a payment, its status is permanently set to `CONSUMED`. Any duplicate or concurrent request presenting the same approval token is blocked fail-closed with HTTP `409 Conflict`.
+- **Single-Use Consumption**: Once an approval is consumed to execute a payment, its status is permanently set to `CONSUMED`. An identical completed request replays its stored payment/order result; active identical requests return HTTP `409 IDEMPOTENCY_IN_PROGRESS`. Presenting the consumed approval under a new execution key is rejected without another payment.
 - **Concurrency Locking**: Multi-threaded execution attempts on the same approval are synchronized via database row-level locks or transactional memory locks.
 
 ### 3.5 Distributed SAGA Orchestration & Compensations
@@ -286,8 +310,8 @@ Forward Execution Path:
   [Release Inventory] ◄──────────┴── Compensating Backward Rollback
 ```
 
-- **Partial Failure Isolation**: In multi-item cart checkouts (ADR-0006), if inventory reservation fails for any line item, all previously reserved inventory is immediately released, and no payment is attempted.
-- **Payment Decline Recovery**: If the payment provider declines or times out, the SAGA triggers immediate stock un-reservation, marks the order as cancelled with reason `PAYMENT_DECLINED`, and records the failure in the audit ledger.
+- **Partial Failure Isolation**: In multi-item cart checkouts (ADR-0006), a reservation failure prevents payment submission and triggers compensation for known acquired lines. If a storage call may have committed before raising, the execution and remaining resource claims stay fenced for reconciliation; aggregate stock counts cannot prove ownership of an interrupted reservation.
+- **Payment Failure Recovery**: Verified terminal payment failures release the associated inventory and spending allocation. A timeout or ambiguous provider exception retains ownership and resources for observation or operator reconciliation. After verified capture, downstream persistence failures trigger a refund attempt and compensation; incomplete compensation remains fenced.
 
 ### 3.6 Integer Minor Units & ISO 4217 Invariants
 
@@ -298,9 +322,9 @@ Financial calculations in AgentPay strictly prohibit floating-point representati
 # amount = 14.99 * 100  # Floating point vulnerability!
 
 # ENFORCED:
-amount = Money(amount_minor=1499, currency="USD")  # $14.99
-amount_inr = Money(amount_minor=149900, currency="INR")  # ₹1,499.00
-amount_jpy = Money(amount_minor=1500, currency="JPY")  # ¥1,500 (0 decimal places)
+amount = Money(minor_units=1499, currency="USD")  # $14.99
+amount_inr = Money(minor_units=149900, currency="INR")  # ₹1,499.00
+amount_jpy = Money(minor_units=1500, currency="JPY")  # ¥1,500 (0 decimal places)
 ```
 
 - **ISO 4217 Exponent Validation**: Currencies are validated against an authoritative exponent table (e.g., `USD` = 2, `INR` = 2, `JPY` = 0, `BHD` = 3).
@@ -347,9 +371,10 @@ $$\text{Hash}_i = \text{SHA256}(\text{Hash}_{i-1} \parallel \text{EventPayload}_
   uv run python scripts/verify_audit_chain.py path/to/audit_ledger.jsonl
   ```
 
-### 3.11 Multi-Tenant Isolation & Zero Data Leakage
+### 3.11 Multi-Tenant Isolation
 
 AgentPay enforces strict tenant boundaries at the repository and service layers (§49–§51):
+
 - **Mandatory Tenant Context**: Every domain service and repository query requires an explicit `tenant_id`. No query can execute across tenant partitions.
 - **Cross-Tenant Fail-Closed**: Presenting a valid token from `tenant_A` to access resources owned by `tenant_B` is rejected fail-closed with HTTP `403 Forbidden` or `404 Not Found`.
 
@@ -386,14 +411,15 @@ AgentPay enforces zero-trust engineering standards. Quality and safety claims ar
 
 | Verification Gate | Target Scope | Metric / Result | Command |
 |---|---|---|---|
-| **Ruff Code Formatting** | 393 Python files | `clean` (0 formatting diffs) | `uv run ruff format --check .` |
-| **Ruff Linter & Bandit (`S`)** | 393 Python files | `clean` (0 lint / Bandit `S` violations) | `uv run ruff check .` / `uv run ruff check --select S .` |
-| **Mypy Static Analysis** | 374 source files | `clean` (`--strict`, 0 type errors) | `uv run mypy` |
-| **Pytest Full Suite** | Unit, property, contract, data, integration | **1417 passed, 0 failed, 8 opt-in skips** | `uv run pytest` |
-| **Hypothesis Property Suite** | Properties 1–38 (`apps/api/tests/unit/properties`) | **90 passed, 0 failed** | `uv run pytest --hypothesis-show-statistics apps/api/tests/unit/properties` |
+| **Ruff Code Formatting** | 461 Python files | `clean` (0 formatting diffs) | `uv run ruff format --check .` |
+| **Ruff Linter & Bandit (`S`)** | Configured Python scope | `clean` (0 lint / Bandit `S` violations) | `uv run ruff check .` / `uv run ruff check --select S .` |
+| **Mypy Static Analysis** | 442 source files | `clean` (`--strict`, 0 type errors) | `uv run mypy` |
+| **Pytest Full Suite** | Unit, property, contract, data, integration; local PostgreSQL enabled | **2503 passed, 0 failed, 7 skipped** (1 existing mock contract case, 6 opt-in live tests) | `uv run pytest` |
+| **Hypothesis Checkout Exclusivity** | Property 18, SQL repositories sharing one Engine | **7 generated cases passed**; all assertions preserved | `uv run pytest --hypothesis-show-statistics apps/api/tests/unit/properties/test_property_18_checkout_exclusivity.py` |
 | **Live TCP Socket Suite** | Real socket HTTP E2E | **27 passed, 0 failed** | `uv run python scripts/test_api_live.py` |
 | **Protocol Probes Harness** | ACP, AP2, UAP, x402 fuzzing | **70 passed, 0 failed** | `uv run python tests/adversarial/stress_test_protocols.py` |
-| **Web UI & ARIA Contracts** | Accessibility, CSP, live client | **9 passed, 0 failed** | `node --test tests/web.test.mjs` |
+| **Web UI & ARIA Contracts** | Accessibility, CSP, stubbed authenticated client | **34 passed, 0 failed** | `node --test tests/web.test.mjs` |
+| **PostgreSQL Ownership & Schema Selection** | Ownership races, AUTOCOMMIT rejection, refund tenant FK, migrations | **59 passed, 0 skipped** | See [recorded commands](docs/engineering/current-state.md) |
 | **Supply Chain Verification** | CycloneDX 1.7 (59 components) & SLSA 1.2 | `verified successfully` | `uv run python scripts/generate_sbom.py --verify` |
 
 ### 17 Dedicated Adversarial Stress Harnesses
@@ -460,10 +486,11 @@ FINAL RESULT: 27 passed, 0 failed.
 
 ### Web Accessibility & Control Center Contracts
 
-The React Control Center (`apps/web/`) is validated via Node.js test runner (`node --test tests/web.test.mjs`), enforcing WCAG 2.1 / ARIA landmark accessibility (§121), keyboard navigation contracts, strict CSP with locally compiled Tailwind CSS, and authenticated live API client integration (**9 passed, 0 failed**):
+The React Control Center (`apps/web/`) is validated via the Node.js test runner (`node --test tests/web.test.mjs`) for ARIA landmarks (§121), keyboard contracts, strict CSP with locally compiled Tailwind CSS, and authenticated client behavior (**34 passed, 0 failed**). These checks are not a complete accessibility assessment:
+
 - ARIA landmarks (`role="main"`, `role="banner"`, `role="region"`).
 - Keyboard modal focus trapping and Escape-key dismissal.
-- Live API client integration: authenticates calls, handles network partitions, and never fabricates success when the server is unreachable.
+- Client contract tests use stubbed HTTP responses to verify explicit tenant and bearer credentials, request headers, response validation, and failure handling. They do not establish authentication against a running frontend/backend deployment.
 
 ### Supply Chain Security (SBOM & SLSA Provenance)
 
@@ -500,24 +527,39 @@ In alignment with honest engineering principles (§108, §144), AgentPay clearly
 
 ---
 
+### Priorities for the next improvement slice
+
+- **Durable reservation ownership (TD-007):** identify each execution's inventory reservations
+  so interrupted partial acquisition can be recovered without guessing from aggregate stock.
+- **Smaller modules and one runtime implementation (TD-006):** split the large API and purchase
+  modules in separate behavior-preserving changes; consolidate duplicated worker and SDK code.
+- **Additional budget windows (TD-008):** define and test rolling/monthly limits before extending
+  the current per-transaction and UTC calendar-day model.
+- **Running frontend/backend tests (TD-009):** complement stubbed client contracts with local
+  integration checks for authentication, tenant changes, approvals, and emergency controls.
+
+See the [technical debt register](docs/engineering/technical-debt.md) for impact, ownership, and
+acceptance conditions. Deployment, centralized secret management, and external assessment remain
+separate operator work.
+
 ## 7. Interactive Showcase: 8 Pre-Configured Scenarios
 
 <p align="center">
   <img src="docs/assets/control-center-dashboard.svg" alt="AgentPay Control Center & 8 Scenario Safety Harness" width="100%">
 </p>
 
-The web Control Center includes 8 pre-configured scenarios (§112) illustrating autonomous safety mechanisms:
+The web Control Center includes eight deterministic fixture demonstrations (§112). Demo mode replays configured steps; these scenarios do not execute backend concurrency or operational tests:
 
 | Scenario | Title | Safety Invariant Demonstrated |
 |---|---|---|
 | **Scenario 1** | Autonomous Low-Cost Purchase | Safe auto-execution when amount is below threshold and policies pass. |
 | **Scenario 2** | Manager Approval Gating | High-value purchase (> ₹2,000) halts and requires 9-field bound human review. |
-| **Scenario 3** | Daily Limit Breach | Autonomous purchase exceeding 24h rolling budget is immediately denied. |
+| **Scenario 3** | Hard Spending Limit Denial | A request exceeding the per-transaction hard limit is denied. |
 | **Scenario 4** | Merchant Price Drift | Pre-flight conflict check halts execution when catalog price changes. |
-| **Scenario 5** | Payment Decline SAGA Rollback | Payment failure triggers automated SAGA compensating inventory release. |
-| **Scenario 6** | Inventory Oversell Protection | Multiple concurrent agent orders halt safely when stock is exhausted. |
-| **Scenario 7** | Evidence Conflict Denial | Merchant reputation or catalog inconsistency halts execution. |
-| **Scenario 8** | Emergency Kill Switch Pause | Operator pause causes all mutating requests to fail-closed immediately (503). |
+| **Scenario 5** | Inventory Mismatch Detection | An availability claim conflicts with the inventory evidence. |
+| **Scenario 6** | Payment Timeout & Reconciliation | An unknown payment outcome requires reconciliation. |
+| **Scenario 7** | Seller Specification Conflict | Conflicting seller and structured specifications halt execution. |
+| **Scenario 8** | Malicious Agent Limit Escalation Denial | An agent's attempt to increase its own spending limit is denied. |
 
 ---
 
@@ -560,14 +602,17 @@ npm run dev
 ```
 
 Open `http://localhost:5173` to interact with:
-- **Pipeline Visualizer**: Real-time 10-step execution inspection.
-- **Scenario Runner**: One-click execution of the 8 safety scenarios.
-- **Approval Screen**: Review pending actions with full 9-field cryptographic context.
+- **Pipeline Visualizer**: Inspect configured demo steps; unavailable live pipeline data is labeled explicitly.
+- **Scenario Runner**: Replay the eight fixture scenarios in demo mode.
+- **Approval Screen**: Review supplied action facts and exact nine-field server-side binding context.
 - **Emergency Kill Switch**: Instant global or tenant-scoped operational pause.
 
 ### Python SDK Usage
 
 The standalone `agentpay-sdk` (`packages/sdk/`) provides a typed, zero-dependency client:
+
+Install it with `uv pip install -e packages/sdk`. The example below uses the synthetic agent
+API key from the local demo seed; use an existing scoped credential for other environments.
 
 ```python
 from agentpay_sdk import AgentPay
@@ -576,7 +621,7 @@ from agentpay_sdk import AgentPay
 client = AgentPay(
     base_url="http://127.0.0.1:8000",
     tenant_id="tenant_01",
-    api_key="test_bearer_agent_token",
+    api_key="apk_test_agent_key_tenant_01",
 )
 
 # 2. Search catalog
@@ -595,7 +640,7 @@ result = client.actions.request_purchase(
 
 if result["status"] == "COMPLETED":
     print(f"Purchase successful! Order ID: {result['order_id']}")
-elif result["status"] == "PENDING_APPROVAL":
+elif result["status"] == "AWAITING_APPROVAL":
     print(f"Gated by policy: Requires human approval (ID: {result['approval_id']})")
 ```
 
@@ -646,20 +691,20 @@ All quality gates can be independently reproduced using locked tool versions:
 # 1. Synchronize hermetic virtualenv
 uv sync
 
-# 2. Code formatting verification (393 files clean)
+# 2. Code formatting verification
 uv run ruff format --check .
 
 # 3. Code linting & Bandit SAST verification (clean)
 uv run ruff check .
 uv run ruff check --select S .
 
-# 4. Strict static type checking (374 files clean)
+# 4. Strict static type checking
 uv run mypy
 
-# 5. Unit, property, contract, data, and integration tests (1417 passed, 8 opt-in skips)
+# 5. Unit, property, contract, data, and integration tests
 uv run pytest
 
-# 6. Hypothesis property tests with statistics (90 passed)
+# 6. Hypothesis property tests with statistics
 uv run pytest --hypothesis-show-statistics apps/api/tests/unit/properties
 
 # 7. Live TCP socket end-to-end tests (27 passed)
@@ -668,12 +713,18 @@ uv run python scripts/test_api_live.py
 # 8. Protocol probes fuzzing harness (70 passed) & all 17 adversarial scripts
 uv run python tests/adversarial/stress_test_protocols.py
 
-# 9. Web Control Center accessibility & client tests (9 passed)
+# 9. Web Control Center accessibility & client tests (34 passed)
 node --test tests/web.test.mjs
 
 # 10. Supply chain SBOM (CycloneDX 1.7, 59 components) and SLSA 1.2 provenance verification
 uv run python scripts/generate_sbom.py --verify
 ```
+
+The full PostgreSQL-enabled gate requires an isolated synthetic local database; set
+`POSTGRES_TEST_URL` and `AGENTPAY_TEST_POSTGRES_URL` to that database and
+`AGENTPAY_REQUIRE_POSTGRES_TESTS=1`. See [current-state evidence](docs/engineering/current-state.md)
+for the exact selection and environment. Live provider/model tests require separate explicit
+opt-in; the ordinary local verification does not contact payment providers.
 
 ---
 
@@ -683,7 +734,7 @@ uv run python scripts/generate_sbom.py --verify
 - **[Production Serving Guide](docs/operations/production-serving.md)** — Uvicorn, reverse proxy, readiness probes, and container security.
 - **[Architecture Specification](docs/architecture/architecture.md)** — Domain purity, ports, and sagas.
 - **[Current State](docs/engineering/current-state.md)** & **[Known Limitations](docs/engineering/known-limitations.md)** — Empirically verified workspace status and operational boundaries.
-- **[Gap Register](docs/engineering/gap-register.md)** & **[Gap-Closure Report](docs/engineering/gap-closure-report.md)** — Complete `F-01`–`F-38` evidence, `ESC-01`–`ESC-09` escalations, and Hypothesis statistics.
+- **[Gap Register](docs/engineering/gap-register.md)** — Finding-level evidence, final review follow-ups, and `ESC-01`–`ESC-09` escalations. The older [Gap-Closure Report](docs/engineering/gap-closure-report.md) retains its historical checkpoint and Hypothesis statistics.
 - **[Architecture Decision Records (ADRs)](docs/decisions/)** — Accepted architectural choices:
   - `ADR-0001`..`ADR-0007`: Modular monolith, integer money, observability access control, approval bindings, provider selection, multi-item single-merchant carts.
   - `ADR-0008` (Accepted): Webhook replay identity from signed content, tenant from provider mappings only, per-provider webhook secrets.
@@ -697,6 +748,10 @@ uv run python scripts/generate_sbom.py --verify
   - `ADR-0016` (Accepted; amended for BUG-06 Option A; `ESC-05`/`ESC-06` open): Protocol adapter realignment: ACP `2026-04-17` checkout sessions, AP2 `v0.2` verification via `PyJWT[crypto]` `ES256`/`ES384` + per-tenant `AGENTPAY_AP2_TRUST_ANCHORS`, x402 `v2` codec with unmapped assets rejected, UAP labelled `experimental internal format`.
   - `ADR-0017` (Accepted; `ESC-07`/`ESC-08` open): Real-world data sources: SIX ISO 4217 Amendment 180 snapshot, provider fixtures from test mode, Open Prices loader with no ODbL data committed, and published-source injection corpus.
   - `ADR-0018` (Accepted; amended for BUG-06 Option A): Dependency register (`PyJWT[crypto]`, `uvicorn`, `jsonschema`, optional `otel` extra; no `ap2.sdk`), and `StripeTestModeProvider` over stdlib HTTPS through the SSRF filter.
+  - `ADR-0019`..`ADR-0027`: Durable daily-spend allocation, database-guarded audit append, pause-scope sizing, approval expiry/context, provider truth and pending settlement, runtime/protocol boundaries, and canonical cached-request binding.
+  - `ADR-0028`..`ADR-0032`: Atomic webhook settlement, idempotent refund compensation, provider response evidence, pinned network transport, worker lifecycle, and durable bounded reconciliation retries.
+  - `ADR-0033`: Durable purchase ownership and safe stale-checkout recovery; ambiguous effects retain their fences for reconciliation.
+  - `ADR-0034`: Tenant-bound refund/payment ORM relationship matching the existing initial migration.
 - **[Protocol Adapter Specs](docs/protocols/protocol-adapters.md)** — Overview plus [`acp.md`](docs/protocols/acp.md), [`ap2.md`](docs/protocols/ap2.md), [`x402.md`](docs/protocols/x402.md), and [`uap.md`](docs/protocols/uap.md).
 - **[OWASP ASVS 5.0.0 Mapping](docs/security/asvs-5.0.0-mapping.md)** — Authoritative 17-chapter ASVS 5.0.0 verification mapping (with [`security/asvs/verification.yaml`](security/asvs/verification.yaml) and [`security/asvs/exceptions.md`](security/asvs/exceptions.md)).
 - **[Threat Model & Attack Surface](docs/threat-model/threat-model.md)** — STRIDE threat analysis.

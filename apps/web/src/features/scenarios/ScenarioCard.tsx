@@ -1,6 +1,7 @@
 import React from "react";
 import { Badge, BadgeVariant } from "../../components/ui/Badge";
 import { Button } from "../../components/ui/Button";
+import { formatMinorCurrency } from "../../services/money";
 import { DemoScenario, ScenarioResultOutcome } from "../../types/scenarios";
 
 interface ScenarioCardProps {
@@ -35,12 +36,7 @@ export const ScenarioCard: React.FC<ScenarioCardProps> = ({
     }
   };
 
-  const formatMoney = (minorUnits: number) =>
-    new Intl.NumberFormat("en-IN", {
-      style: "currency",
-      currency: scenario.parameters.currency,
-      minimumFractionDigits: 2,
-    }).format(minorUnits / 100);
+  const formatMoney = (minorUnits: number) => formatMinorCurrency(minorUnits, scenario.parameters.currency);
 
   const badge = getOutcomeBadge(scenario.expectedOutcome);
   const isActiveRun = isRunning && isActive;

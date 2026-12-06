@@ -39,6 +39,12 @@ class AuditEventModel(Base):
     __table_args__ = (
         Index("ix_audit_events_tenant_timestamp", "tenant_id", "timestamp"),
         Index("ix_audit_events_tenant_action", "tenant_id", "action_id"),
+        Index(
+            "uq_audit_events_tenant_previous_hash",
+            "tenant_id",
+            "previous_event_hash",
+            unique=True,
+        ),
     )
 
     def to_domain(self) -> AuditEvent:

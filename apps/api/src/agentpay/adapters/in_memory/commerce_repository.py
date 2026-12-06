@@ -10,6 +10,7 @@ import threading
 from datetime import UTC, datetime
 
 from agentpay.adapters.in_memory.identity_repository import format_tenant_cache_key
+from agentpay.adapters.in_memory.payment_repository import InMemoryIdempotencyStore
 from agentpay.application.ports.commerce_port import (
     CartRepository,
     EvidenceRepository,
@@ -18,6 +19,7 @@ from agentpay.application.ports.commerce_port import (
     ProductRepository,
     VariantRepository,
 )
+from agentpay.application.ports.payment_port import IdempotencyStore
 from agentpay.domain.cart import Cart, CartStatus
 from agentpay.domain.commerce import (
     Inventory,
@@ -105,6 +107,7 @@ class InMemoryInventoryRepository(InventoryRepository):
         self._lock = threading.Lock()
         # storage key: format_tenant_cache_key(tenant_id, "inventory", variant_id)
         self._inventory: dict[str, Inventory] = {}
+        self._release_operations: dict[tuple[str, str], tuple[str, int]] = {}
 
     def get(self, tenant_id: str, variant_id: str) -> Inventory | None:
         key = format_tenant_cache_key(tenant_id, "inventory", variant_id)
@@ -142,6 +145,42 @@ class InMemoryInventoryRepository(InventoryRepository):
                 )
             updated = current.release(qty)
             self._inventory[key] = updated
+            return updated
+
+    def release_once(
+        self, tenant_id: str, variant_id: str, qty: int, operation_id: str
+    ) -> Inventory:
+        if not operation_id.strip():
+            raise InvalidCommerceError("Inventory release operation_id must not be empty")
+        qty_obj: object = qty
+        if isinstance(qty_obj, bool) or not isinstance(qty_obj, int) or qty_obj <= 0:
+            raise InvalidCommerceError("Inventory release qty must be a positive integer")
+        operation_key = (tenant_id, operation_id)
+        requested = (variant_id, qty)
+        with self._lock:
+            completed = self._release_operations.get(operation_key)
+            if completed is not None:
+                if completed != requested:
+                    raise InvalidCommerceError(
+                        "Inventory release operation_id was reused with different arguments"
+                    )
+                inventory_key = format_tenant_cache_key(tenant_id, "inventory", variant_id)
+                current = self._inventory.get(inventory_key)
+                if current is None:
+                    raise InvalidCommerceError(
+                        f"No inventory record found for variant '{variant_id}' in tenant '{tenant_id}'"
+                    )
+                return current
+
+            inventory_key = format_tenant_cache_key(tenant_id, "inventory", variant_id)
+            current = self._inventory.get(inventory_key)
+            if current is None:
+                raise InvalidCommerceError(
+                    f"No inventory record found for variant '{variant_id}' in tenant '{tenant_id}'"
+                )
+            updated = current.release(qty)
+            self._inventory[inventory_key] = updated
+            self._release_operations[operation_key] = requested
             return updated
 
 
@@ -199,6 +238,7 @@ class InMemoryCartRepository(CartRepository):
 
     def __init__(self) -> None:
         self._lock = threading.Lock()
+        self._checkout_execution_store: InMemoryIdempotencyStore | None = None
         # tenant_id -> cart_id -> Cart
         self._carts: dict[str, dict[str, Cart]] = {}
 
@@ -237,12 +277,32 @@ class InMemoryCartRepository(CartRepository):
             self._carts[tenant_id][cart_id] = cart.mark_processing()
             return True
 
-    def mark_active(self, tenant_id: str, cart_id: str) -> bool:
+    def mark_active(
+        self, tenant_id: str, cart_id: str, expected_claim_id: str | None = None
+    ) -> bool:
         with self._lock:
             cart = self._carts.get(tenant_id, {}).get(cart_id)
-            if cart is None or cart.status is not CartStatus.PROCESSING:
+            if (
+                cart is None
+                or cart.status is not CartStatus.PROCESSING
+                or (expected_claim_id is not None and cart.checkout_claim_id != expected_claim_id)
+            ):
                 return False
             self._carts[tenant_id][cart_id] = cart.mark_active()
+            return True
+
+    def mark_checked_out(self, tenant_id: str, cart_id: str, expected_claim_id: str) -> bool:
+        if not expected_claim_id or not expected_claim_id.strip():
+            return False
+        with self._lock:
+            cart = self._carts.get(tenant_id, {}).get(cart_id)
+            if (
+                cart is None
+                or cart.status is not CartStatus.PROCESSING
+                or cart.checkout_claim_id != expected_claim_id
+            ):
+                return False
+            self._carts[tenant_id][cart_id] = cart.mark_checked_out()
             return True
 
     def claim_for_checkout(
@@ -251,8 +311,42 @@ class InMemoryCartRepository(CartRepository):
         cart_id: str,
         claim_id: str,
         now: datetime | None = None,
+        *,
+        execution_key: str | None = None,
+        execution_store: IdempotencyStore | None = None,
+    ) -> bool:
+        if execution_key is None and execution_store is None:
+            return self._claim_for_checkout(tenant_id, cart_id, claim_id, now)
+        if execution_key is None or not isinstance(execution_store, InMemoryIdempotencyStore):
+            return False
+        # Cancellation uses the same execution lock. Keep execution -> cart lock
+        # ordering so validation and the cart mutation form one atomic operation.
+        with execution_store.guard_cart_claim(
+            tenant_id, execution_key, claim_id, cart_id
+        ) as allowed:
+            if not allowed:
+                return False
+            return self._claim_for_checkout(
+                tenant_id, cart_id, claim_id, now, execution_store=execution_store
+            )
+
+    def _claim_for_checkout(
+        self,
+        tenant_id: str,
+        cart_id: str,
+        claim_id: str,
+        now: datetime | None,
+        *,
+        execution_store: InMemoryIdempotencyStore | None = None,
     ) -> bool:
         with self._lock:
+            if execution_store is not None:
+                if (
+                    self._checkout_execution_store is not None
+                    and self._checkout_execution_store is not execution_store
+                ):
+                    return False
+                self._checkout_execution_store = execution_store
             cart = self._carts.get(tenant_id, {}).get(cart_id)
             if cart is None or cart.status is not CartStatus.ACTIVE:
                 return False

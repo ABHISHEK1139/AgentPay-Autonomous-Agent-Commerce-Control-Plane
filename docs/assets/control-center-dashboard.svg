@@ -209,7 +209,7 @@
         <text y="134" fill="#64748B">Evidence Check:</text>
         <text x="110" y="134" fill="#38BDF8">3 Independent sources match</text>
 
-        <text y="154" fill="#64748B">Monthly Budget:</text>
+        <text y="154" fill="#64748B">UTC Day Budget:</text>
         <text x="110" y="154" fill="#E2E8F0">₹ 41,501 / ₹ 50,000 remain</text>
 
         <text y="174" fill="#64748B">9-Field Hash:</text>
@@ -232,7 +232,7 @@
       <!-- Binding Guarantee Footnote -->
       <rect y="302" width="450" height="34" rx="6" fill="#0B132B" stroke="#1E293B" stroke-width="1"/>
       <text x="12" y="22" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif" font-size="10" fill="#94A3B8">
-        🔒 Cryptographic Guarantee: Approval binds strictly to ₹ 8,499.00 and Crucial Direct.
+        🔒 Server-Side Binding: Approval binds to ₹ 8,499.00 and Crucial Direct.
       </text>
     </g>
   </g>

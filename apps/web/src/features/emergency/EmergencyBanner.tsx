@@ -30,8 +30,8 @@ export const EmergencyBanner: React.FC<EmergencyBannerProps> = ({ state, onResum
               EMERGENCY KILL SWITCH ENGAGED — AUTONOMOUS TRANSACTIONS HALTED (§21, §67)
             </div>
             <div className="text-xs text-rose-100 font-mono mt-0.5">
-              Scope: {state.scope} • Operator: {state.pausedBy || "Security Admin"} • Reason:{" "}
-              {state.reason || "Manual containment protocol"} • Fail-Closed Active
+              Scope: {state.scope ?? "Unknown"} • Operator: {state.pausedBy ?? "Unknown"} • Reason:{" "}
+              {state.reason ?? "Unknown"} • Fail-Closed Active
             </div>
           </div>
         </div>

@@ -3,19 +3,34 @@
 from __future__ import annotations
 
 import logging
+import math
 import threading
 import time
 import uuid
 from datetime import UTC, datetime, timedelta
 from typing import Any
 
+from agentpay.adapters.in_memory.reconciliation_retry_repository import (
+    InMemoryReconciliationRetryRepository,
+)
+from agentpay.application.ports.payment_port import IdempotencyStore
+from agentpay.application.ports.reconciliation_retry_port import ReconciliationRetryRepository
 from agentpay.application.services.event_bus import EventBus
+from agentpay.application.services.reconciliation_service import PaymentReconciler
 from agentpay.domain.approval import ApprovalStatus
 from agentpay.domain.errors import ApprovalConcurrencyError
 from agentpay.domain.payments import PaymentStatus
 from agentpay.workers.dispatcher import OutboxDispatcher
 
 logger = logging.getLogger(__name__)
+
+
+_RECONCILABLE_PAYMENT_STATUSES = (
+    PaymentStatus.CREATED,
+    PaymentStatus.AUTHORIZED,
+    PaymentStatus.PENDING,
+    PaymentStatus.UNKNOWN,
+)
 
 
 class BackgroundWorker:
@@ -28,13 +43,17 @@ class BackgroundWorker:
         payment_repo: Any | None = None,
         payment_reconciler: Any | None = None,
         approval_repo: Any | None = None,
-        approval_ttl_seconds: int = 3600,
+        approval_ttl_seconds: float = 3600,
         payment_timeout_seconds: int = 300,
         worker_id: str | None = None,
         outbox_lease_seconds: int = 30,
         max_reconciliation_retries: int = 5,
         reconciliation_initial_backoff_seconds: float = 2.0,
         reconciliation_max_backoff_seconds: float = 60.0,
+        reconciliation_retry_repo: ReconciliationRetryRepository | None = None,
+        reconciliation_lease_seconds: float = 60.0,
+        idempotency_store: IdempotencyStore | None = None,
+        checkout_claim_ttl_seconds: float = 300.0,
     ) -> None:
         self.outbox_repo = outbox_repo
         self.event_bus = event_bus or EventBus()
@@ -48,8 +67,22 @@ class BackgroundWorker:
         self.max_reconciliation_retries = max_reconciliation_retries
         self.reconciliation_initial_backoff_seconds = reconciliation_initial_backoff_seconds
         self.reconciliation_max_backoff_seconds = reconciliation_max_backoff_seconds
-        self._reconciliation_retries: dict[str, int] = {}
-        self._reconciliation_next_retry: dict[str, datetime] = {}
+        self.reconciliation_retry_repo = (
+            reconciliation_retry_repo
+            if reconciliation_retry_repo is not None
+            else InMemoryReconciliationRetryRepository()
+        )
+        self.reconciliation_lease_seconds = reconciliation_lease_seconds
+        self.idempotency_store = idempotency_store
+        ttl_value: object = checkout_claim_ttl_seconds
+        if (
+            isinstance(ttl_value, bool)
+            or not isinstance(ttl_value, (int, float))
+            or not math.isfinite(ttl_value)
+            or ttl_value <= 0
+        ):
+            raise ValueError("checkout_claim_ttl_seconds must be a positive finite number")
+        self.checkout_claim_ttl_seconds = checkout_claim_ttl_seconds
 
         self.dispatcher = (
             OutboxDispatcher(
@@ -76,6 +109,7 @@ class BackgroundWorker:
             "outbox_failed": 0,
             "reconciled_payments": 0,
             "expired_approvals": 0,
+            "recovered_checkouts": 0,
         }
 
         # 1. Outbox dispatch
@@ -84,7 +118,7 @@ class BackgroundWorker:
             stats["outbox_dispatched"] = dispatched
             stats["outbox_failed"] = failed
 
-        # 2. Payment reconciliation for stuck UNKNOWN attempts
+        # 2. Reconcile attempts left pending by a timeout or missed provider webhook.
         if self.payment_repo and self.payment_reconciler:
             stats["reconciled_payments"] = self._reconcile_stuck_payments()
 
@@ -92,7 +126,42 @@ class BackgroundWorker:
         if self.approval_repo:
             stats["expired_approvals"] = self._expire_stale_approvals()
 
+        if self.idempotency_store is not None and isinstance(
+            self.payment_reconciler, PaymentReconciler
+        ):
+            stats["recovered_checkouts"] = self._recover_untouched_checkouts()
+
         return stats
+
+    def _recover_untouched_checkouts(self) -> int:
+        """Cancel stale untouched owners; never poll or repeat a financial operation."""
+        if self.idempotency_store is None or not isinstance(
+            self.payment_reconciler, PaymentReconciler
+        ):
+            return 0
+        now = datetime.now(UTC)
+        cutoff = now - timedelta(seconds=self.checkout_claim_ttl_seconds)
+        executions = self.idempotency_store.list_stale_executions(cutoff, limit=100)
+        recovered = 0
+        for execution in executions:
+            if execution.cart_id is None:
+                continue
+            try:
+                released = self.payment_reconciler.reconcile_stale_checkout_claim(
+                    execution.tenant_id,
+                    execution.cart_id,
+                    ttl_seconds=self.checkout_claim_ttl_seconds,
+                    now=now,
+                    execution_key=execution.key,
+                )
+                recovered += int(released)
+            except Exception:
+                logger.exception(
+                    "Checkout recovery failed; retaining ownership for tenant %s cart %s",
+                    execution.tenant_id,
+                    execution.cart_id,
+                )
+        return recovered
 
     def _reconcile_stuck_payments(self) -> int:
         if self.payment_repo is None or self.payment_reconciler is None:
@@ -105,7 +174,8 @@ class BackgroundWorker:
         # In-memory repo or custom list method
         attempts: list[Any] = []
         if hasattr(self.payment_repo, "list_by_status"):
-            attempts = self.payment_repo.list_by_status(PaymentStatus.UNKNOWN)
+            for status in _RECONCILABLE_PAYMENT_STATUSES:
+                attempts.extend(self.payment_repo.list_by_status(status))
         elif hasattr(self.payment_repo, "_attempts"):
             # in-memory store inspection fallback
             with getattr(self.payment_repo, "_lock", threading.Lock()):
@@ -115,57 +185,72 @@ class BackgroundWorker:
                         a
                         for tenant_attempts in self.payment_repo._attempts.values()
                         for a in tenant_attempts.values()
-                        if getattr(a, "status", None) == PaymentStatus.UNKNOWN
+                        if getattr(a, "status", None) in _RECONCILABLE_PAYMENT_STATUSES
                     ]
                 else:
                     attempts = [
                         a
                         for a in self.payment_repo._attempts.values()
-                        if getattr(a, "status", None) == PaymentStatus.UNKNOWN
+                        if getattr(a, "status", None) in _RECONCILABLE_PAYMENT_STATUSES
                     ]
 
         for attempt in attempts:
             attempt_time = getattr(attempt, "created_at", now)
             if attempt_time <= cutoff:
                 attempt_id = getattr(attempt, "attempt_id", "")
-                next_retry = self._reconciliation_next_retry.get(attempt_id)
-                if next_retry is not None and now < next_retry:
+                tenant_id = getattr(attempt, "tenant_id", "")
+                # Persist the budget and schedule before polling; crashes consume a slot.
+                claim = self.reconciliation_retry_repo.try_claim(
+                    tenant_id,
+                    attempt_id,
+                    now=datetime.now(UTC),
+                    max_attempts=self.max_reconciliation_retries,
+                    initial_backoff_seconds=self.reconciliation_initial_backoff_seconds,
+                    max_backoff_seconds=self.reconciliation_max_backoff_seconds,
+                    lease_seconds=self.reconciliation_lease_seconds,
+                )
+                if claim is None:
+                    continue
+                # Storage lock/commit waits may consume the lease before it returns.
+                if claim.locked_until <= datetime.now(UTC):
+                    logger.warning(
+                        "Reconciliation retry lease expired before polling payment %s", attempt_id
+                    )
                     continue
 
-                retries = self._reconciliation_retries.get(attempt_id, 0)
-                if retries >= self.max_reconciliation_retries:
-                    continue
-
+                resolved = False
                 try:
-                    result = self.payment_reconciler.reconcile_timeout(attempt)
-                    if getattr(result, "status", None) != PaymentStatus.UNKNOWN:
-                        reconciled += 1
-                        self._reconciliation_retries.pop(attempt_id, None)
-                        self._reconciliation_next_retry.pop(attempt_id, None)
+                    if isinstance(self.payment_reconciler, PaymentReconciler):
+                        result = self.payment_reconciler.reconcile_timeout(
+                            attempt, poll_deadline=claim.locked_until
+                        )
                     else:
-                        self._record_reconciliation_failure(attempt_id, now)
+                        result = self.payment_reconciler.reconcile_timeout(attempt)
+                    result_status = getattr(result, "status", None)
+                    resolved = isinstance(result_status, PaymentStatus) and (
+                        result_status not in _RECONCILABLE_PAYMENT_STATUSES
+                    )
                 except Exception as exc:
-                    self._record_reconciliation_failure(attempt_id, now)
                     logger.warning(
                         "Reconciliation failed for payment %s (attempt %d/%d): %s",
                         attempt_id,
-                        self._reconciliation_retries.get(attempt_id, 1),
+                        claim.attempt_count,
                         self.max_reconciliation_retries,
                         exc,
                     )
+                finished = self.reconciliation_retry_repo.finish(
+                    claim,
+                    now=datetime.now(UTC),
+                    resolved=resolved,
+                    initial_backoff_seconds=self.reconciliation_initial_backoff_seconds,
+                    max_backoff_seconds=self.reconciliation_max_backoff_seconds,
+                )
+                if resolved and finished:
+                    reconciled += 1
+                if not finished:
+                    logger.warning("Reconciliation retry lease lost for payment %s", attempt_id)
 
         return reconciled
-
-    def _record_reconciliation_failure(self, attempt_id: str, now: datetime) -> None:
-        if not attempt_id:
-            return
-        retries = self._reconciliation_retries.get(attempt_id, 0) + 1
-        self._reconciliation_retries[attempt_id] = retries
-        backoff_seconds = min(
-            self.reconciliation_initial_backoff_seconds * (2 ** (retries - 1)),
-            self.reconciliation_max_backoff_seconds,
-        )
-        self._reconciliation_next_retry[attempt_id] = now + timedelta(seconds=backoff_seconds)
 
     def _expire_stale_approvals(self) -> int:
         if self.approval_repo is None:
@@ -173,7 +258,6 @@ class BackgroundWorker:
 
         expired_count = 0
         now = datetime.now(UTC)
-        cutoff = now - timedelta(seconds=self.approval_ttl_seconds)
 
         approvals: list[Any] = []
         if hasattr(self.approval_repo, "list_all_pending_for_maintenance"):
@@ -202,7 +286,13 @@ class BackgroundWorker:
 
         for app in approvals:
             req_time = getattr(app, "requested_at", now)
-            if req_time <= cutoff:
+            approval_expiry = getattr(app, "expires_at", None)
+            expiry_time = (
+                approval_expiry
+                if approval_expiry is not None
+                else req_time + timedelta(seconds=self.approval_ttl_seconds)
+            )
+            if expiry_time <= now:
                 try:
                     expired_app = app.expire(decided_at=now)
                     if hasattr(self.approval_repo, "save"):
@@ -234,8 +324,10 @@ class BackgroundWorker:
     def start(self, interval_seconds: float = 1.0) -> None:
         """Starts background worker polling thread."""
         with self._lock:
-            if self._running:
-                return
+            if self._thread is not None and self._thread.is_alive():
+                if self._running:
+                    return
+                raise RuntimeError("Previous worker thread is still stopping")
             self._running = True
             self._thread = threading.Thread(
                 target=self._run_loop, args=(interval_seconds,), daemon=True

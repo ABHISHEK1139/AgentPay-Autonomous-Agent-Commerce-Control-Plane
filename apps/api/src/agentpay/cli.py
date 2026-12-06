@@ -89,11 +89,28 @@ def _handle_worker(args: argparse.Namespace) -> int:
     else:
         outbox_repo = InMemoryOutboxRepository()
 
+    from agentpay.adapters.in_memory.reconciliation_retry_repository import (
+        InMemoryReconciliationRetryRepository,
+    )
+    from agentpay.application.ports.reconciliation_retry_port import ReconciliationRetryRepository
+    from agentpay.infrastructure.database.repositories.reconciliation_retry_repository import (
+        SqlAlchemyReconciliationRetryRepository,
+    )
+
+    retry_repo: ReconciliationRetryRepository = (
+        SqlAlchemyReconciliationRetryRepository(session_factory)
+        if session_factory is not None
+        else InMemoryReconciliationRetryRepository()
+    )
     worker = BackgroundWorker(
         outbox_repo=outbox_repo,
         payment_repo=app.orchestrator._payment_repo,
         payment_reconciler=app.reconciler,
         approval_repo=app.orchestrator._approval_repo,
+        approval_ttl_seconds=config.approval_ttl_seconds,
+        reconciliation_retry_repo=retry_repo,
+        idempotency_store=app.orchestrator._idempotency_store,
+        checkout_claim_ttl_seconds=config.checkout_claim_ttl_seconds,
     )
     running = True
 

@@ -16,7 +16,7 @@ class EmergencyPauseRecordModel(Base):
 
     __tablename__ = "emergency_pause_records"
 
-    scope: Mapped[str] = mapped_column(String(64), primary_key=True)
+    scope: Mapped[str] = mapped_column(String(71), primary_key=True)
     is_paused: Mapped[bool] = mapped_column(Boolean, default=True, nullable=False)
     paused_by: Mapped[str] = mapped_column(String(64), nullable=False)
     reason: Mapped[str] = mapped_column(String(256), nullable=False)

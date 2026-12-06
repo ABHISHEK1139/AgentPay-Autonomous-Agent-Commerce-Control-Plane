@@ -9,6 +9,7 @@ from __future__ import annotations
 from datetime import datetime
 from typing import Protocol, runtime_checkable
 
+from agentpay.application.ports.payment_port import IdempotencyStore
 from agentpay.domain.cart import Cart
 from agentpay.domain.commerce import (
     Inventory,
@@ -77,6 +78,17 @@ class InventoryRepository(Protocol):
         """Release previously reserved quantity for a variant."""
         ...
 
+    def release_once(
+        self, tenant_id: str, variant_id: str, qty: int, operation_id: str
+    ) -> Inventory:
+        """Release a reservation for a stable compensation operation identity.
+
+        Adapters without a coordinating database transaction must make duplicate calls
+        with the same identity no-ops. Transactional compositions pair the release and
+        their durable completion marker in one transaction.
+        """
+        ...
+
 
 @runtime_checkable
 class MerchantRepository(Protocol):
@@ -131,8 +143,14 @@ class CartRepository(Protocol):
         """
         ...
 
-    def mark_active(self, tenant_id: str, cart_id: str) -> bool:
-        """Conditionally transition cart status from PROCESSING back to ACTIVE on rollback."""
+    def mark_active(
+        self, tenant_id: str, cart_id: str, expected_claim_id: str | None = None
+    ) -> bool:
+        """Release a PROCESSING cart, optionally fencing by the expected claim ID."""
+        ...
+
+    def mark_checked_out(self, tenant_id: str, cart_id: str, expected_claim_id: str) -> bool:
+        """Complete only the PROCESSING checkout owned by the non-empty claim ID."""
         ...
 
     def claim_for_checkout(
@@ -141,6 +159,9 @@ class CartRepository(Protocol):
         cart_id: str,
         claim_id: str,
         now: datetime | None = None,
+        *,
+        execution_key: str | None = None,
+        execution_store: IdempotencyStore | None = None,
     ) -> bool:
         """Conditionally claim an ACTIVE cart for checkout exclusively (Req 13.3).
 
@@ -148,5 +169,12 @@ class CartRepository(Protocol):
         checkout_claimed_at to now.
         Returns True if the claim was acquired, False if the cart was missing,
         already checked out, or claimed concurrently by another checkout.
+
+        Durable handlers must supply both execution arguments. Atomically validate
+        tenant/key/owner/cart identity, cart_checkout, CLAIMED and no bound payment
+        through the cart update, serialized against execution cancellation/retirement.
+        Both repositories must share the same persistence boundary. Supplying only
+        one execution argument fails closed. Omitting both is the legacy/non-durable
+        mode and provides no execution fence.
         """
         ...

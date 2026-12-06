@@ -253,6 +253,8 @@ class InMemoryRazorpaySimulator(PaymentProvider):
         payment_entity = payload_entity.get("payment", {}).get("entity", {})
 
         notes = payment_entity.get("notes", {})
+        if not isinstance(notes, dict):
+            notes = {}
         attempt_id = str(notes.get("attempt_id") or notes.get("payment_attempt_id") or "").strip()
         tenant_id = str(notes.get("tenant_id") or "").strip()
 
@@ -271,7 +273,12 @@ class InMemoryRazorpaySimulator(PaymentProvider):
             "data": {
                 "provider_payment_id": payment_entity.get("id"),
                 "amount": payment_entity.get("amount"),
-                "currency": (payment_entity.get("currency") or "INR").upper(),
+                "currency": (
+                    payment_entity.get("currency").upper()
+                    if isinstance(payment_entity.get("currency"), str)
+                    and payment_entity.get("currency").strip()
+                    else None
+                ),
                 "status": payment_entity.get("status"),
                 "error_description": payment_entity.get("error_description"),
                 "received_at": datetime.now(UTC).isoformat(),

@@ -4,40 +4,22 @@ import type { PipelineExecution, PipelineStep } from "../types/pipeline.ts";
 import type { DemoScenario } from "../types/scenarios.ts";
 import { INITIAL_EMERGENCY_STATE, MOCK_APPROVAL_ITEMS } from "./mockData.ts";
 import { DEMO_SCENARIOS } from "./scenarioData.ts";
+import { formatMinorCurrency } from "./money.ts";
+export { formatMinorCurrency } from "./money.ts";
 
 interface BackendEmergencyMetadata {
   paused_at?: string;
   operator_id?: string;
   reason?: string;
   scope?: string;
-  active_scopes?: string[];
-  resumed_by?: string;
-  resumed_at?: string;
 }
-
 interface BackendEmergencyResponse {
-  status?: string;
   paused?: boolean;
   emergency_paused?: boolean;
-  scopes?: string[];
   metadata?: BackendEmergencyMetadata;
   paused_at?: string;
   operator_id?: string;
   reason?: string;
-}
-
-interface BackendRiskFactor {
-  code: string;
-  description: string;
-  weight: number;
-}
-
-interface BackendConflict {
-  type: string;
-  severity: "LOW" | "MEDIUM" | "HIGH" | "CRITICAL";
-  description: string;
-  asserted: string;
-  verified: string;
 }
 
 export interface BackendApprovalRecord {
@@ -50,7 +32,7 @@ export interface BackendApprovalRecord {
   organization?: string;
   action_id?: string;
   action_version?: number;
-  status?: ApprovalItem["status"];
+  status?: string;
   requested_at?: string;
   created_at?: string;
   expires_at?: string;
@@ -83,37 +65,14 @@ export interface BackendApprovalRecord {
   daily_limit_minor?: number;
   current_daily_spent_minor?: number;
   single_action_limit_minor?: number;
-  risk_level?: ApprovalItem["risk"]["level"];
+  risk_level?: string;
   risk_score?: number;
-  risk_factors?: BackendRiskFactor[];
-  advisor?: ApprovalItem["recommendation"]["advisor"];
-  recommendation_action?: ApprovalItem["recommendation"]["action"];
+  risk_factors?: ApprovalItem["risk"]["factors"];
+  advisor?: string;
+  recommendation_action?: string;
   confidence?: number;
   rationale?: string;
-  conflicts?: BackendConflict[];
-}
-
-interface BackendApprovalsResponse {
-  approvals?: BackendApprovalRecord[];
-}
-
-interface BackendApprovalDecisionResponse {
-  approval_id?: string;
-  status?: string;
-  approver_id?: string;
-}
-
-interface BackendApprovalExecuteResponse {
-  status?: string;
-  order_id?: string;
-  rejection_reason?: string;
-}
-
-interface BackendApiErrorBody {
-  error?: {
-    code?: string;
-    message?: string;
-  };
+  conflicts?: ApprovalItem["conflicts"];
 }
 
 export interface MetricsResponse {
@@ -123,7 +82,6 @@ export interface MetricsResponse {
   demo?: boolean;
   [key: string]: unknown;
 }
-
 export interface ActionExecutionResponse {
   action_id?: string;
   status: string;
@@ -134,612 +92,362 @@ export interface ActionExecutionResponse {
   rejection_reason?: string | null;
   [key: string]: unknown;
 }
-
 export interface CatalogResponse {
   products: Array<Record<string, unknown>>;
   [key: string]: unknown;
 }
 
-const ZERO_DECIMAL_CURRENCIES = new Set(["JPY", "KRW", "VND"]);
-const THREE_DECIMAL_CURRENCIES = new Set(["BHD", "JOD", "KWD", "OMR", "TND"]);
-
-function getCurrencyDecimals(currency: string): number {
-  const upper = currency.toUpperCase();
-  if (ZERO_DECIMAL_CURRENCIES.has(upper)) return 0;
-  if (THREE_DECIMAL_CURRENCIES.has(upper)) return 3;
-  return 2;
+function isRecord(value: unknown): value is Record<string, unknown> {
+  return value !== null && typeof value === "object" && !Array.isArray(value);
 }
-
-export function formatMinorCurrency(amountMinor: number, currency: string): string {
-  const safeMinor = Number.isFinite(amountMinor) ? amountMinor : 0;
-  const upperCurrency = (currency || "INR").toUpperCase();
-  const decimals = getCurrencyDecimals(upperCurrency);
-  const major = safeMinor / 10 ** decimals;
-  try {
-    return new Intl.NumberFormat(upperCurrency === "INR" ? "en-IN" : "en-US", {
-      style: "currency",
-      currency: upperCurrency,
-      minimumFractionDigits: decimals,
-      maximumFractionDigits: decimals,
-    }).format(major);
-  } catch {
-    return `${upperCurrency} ${major.toFixed(decimals)}`;
-  }
+function optionalString(value: unknown): string | null {
+  return typeof value === "string" && value.trim() ? value : null;
 }
-
+function optionalFiniteNumber(value: unknown): number | null {
+  return typeof value === "number" && Number.isFinite(value) ? value : null;
+}
+function optionalMinor(value: unknown): number | null {
+  return typeof value === "number" && Number.isSafeInteger(value) ? value : null;
+}
+function optionalDate(value: unknown): string | null {
+  const text = optionalString(value);
+  return text && Number.isFinite(Date.parse(text)) ? text : null;
+}
 function normalizeEmergencyScope(rawScope?: string): EmergencyState["scope"] {
-  if (!rawScope) return "GLOBAL";
-  const upper = rawScope.toUpperCase();
-  if (upper.startsWith("TENANT")) return "TENANT";
-  if (upper.startsWith("AGENT")) return "AGENT";
-  return "GLOBAL";
+  const upper = optionalString(rawScope)?.toUpperCase();
+  if (upper?.startsWith("TENANT")) return "TENANT";
+  if (upper?.startsWith("AGENT")) return "AGENT";
+  if (upper?.startsWith("GLOBAL") || upper === "ALL") return "GLOBAL";
+  return null;
 }
-
 function normalizeApprovalStatus(rawStatus?: string): ApprovalItem["status"] {
   switch (rawStatus) {
-    case "APPROVED":
-    case "REJECTED":
-    case "EXPIRED":
-    case "CANCELLED":
-    case "PENDING":
-      return rawStatus;
-    default:
-      return "PENDING";
+    case "APPROVED": case "REJECTED": case "EXPIRED": case "CANCELLED": case "PENDING": return rawStatus;
+    default: return null;
   }
+}
+
+export function hasApprovalExecutionBinding(item: ApprovalItem): boolean {
+  return Boolean(item.tenantId && item.actionId && item.who.agentId && item.who.principalId &&
+    item.merchant.merchantId && item.product.productId && item.howMuch.currency &&
+    item.howMuch.amountMinor !== null && Number.isSafeInteger(item.howMuch.amountMinor) &&
+    item.howMuch.amountMinor >= 0 && item.actionVersion !== null &&
+    Number.isSafeInteger(item.actionVersion) && item.actionVersion > 0);
 }
 
 export class ControlCenterApiService {
-  private _demoMode: boolean = true;
-  private _baseUrl: string = "";
-  // NOTE: no default credential. The UI must call setAuthToken() after the
-  // operator signs in; shipping a hardcoded admin token would grant anyone
-  // with the built bundle full operator access.
-  private _authToken: string = "";
-  private _tenantId: string = "tenant_01";
-  private _emergencyState: EmergencyState = { ...INITIAL_EMERGENCY_STATE };
-  private _demoApprovals: ApprovalItem[] = [...MOCK_APPROVAL_ITEMS];
-  private _approvals: ApprovalItem[] = [...MOCK_APPROVAL_ITEMS];
+  private _demoMode = true;
+  private _baseUrl = "";
+  private _authToken = "";
+  private _tenantId = "";
+  private _connectionVersion = 0;
+  private _approvalReadSequence = 0;
+  private _emergencyState: EmergencyState | null = null;
+  private _demoApprovals: ApprovalItem[] = structuredClone(MOCK_APPROVAL_ITEMS);
+  private _approvals: ApprovalItem[] = [];
 
-  public get isDemoMode(): boolean {
-    return this._demoMode;
+  private invalidateLiveState(): void {
+    this._connectionVersion++;
+    this._approvals = [];
+    this._emergencyState = null;
   }
-
+  public get isDemoMode(): boolean { return this._demoMode; }
   public setDemoMode(value: boolean): void {
+    if (this._demoMode !== value) this.invalidateLiveState();
     this._demoMode = value;
   }
-
-  public get baseUrl(): string {
-    return this._baseUrl;
-  }
-
+  public get baseUrl(): string { return this._baseUrl; }
   public setBaseUrl(url: string): void {
-    this._baseUrl = url.replace(/\/+$/, "");
+    this._baseUrl = url.trim().replace(/\/+$/, "");
+    this.invalidateLiveState();
   }
-
-  public get authToken(): string {
-    return this._authToken;
-  }
-
+  public get authToken(): string { return this._authToken; }
   public setAuthToken(token: string): void {
-    this._authToken = token;
+    this._authToken = token.trim();
+    this.invalidateLiveState();
   }
-
-  public get tenantId(): string {
-    return this._tenantId;
-  }
-
+  public get tenantId(): string { return this._tenantId; }
   public setTenantId(tenantId: string): void {
-    this._tenantId = tenantId;
+    this._tenantId = tenantId.trim();
+    this.invalidateLiveState();
   }
-
+  public signOut(): void {
+    this._authToken = "";
+    this._tenantId = "";
+    this.invalidateLiveState();
+  }
+  public get isLiveConnected(): boolean {
+    try { this.assertLiveConnection(); return !this._demoMode; } catch { return false; }
+  }
   public buildHeaders(customHeaders: Record<string, string> = {}): Record<string, string> {
     const headers: Record<string, string> = {
-      "Content-Type": "application/json",
-      "X-Tenant-ID": this._tenantId,
-      ...customHeaders,
+      "Content-Type": "application/json", ...customHeaders, "X-Tenant-ID": this._tenantId,
     };
-    if (this._authToken) {
-      headers["Authorization"] = `Bearer ${this._authToken}`;
-    }
+    if (this._authToken) headers.Authorization = `Bearer ${this._authToken}`;
     return headers;
   }
-
-  public async getEmergencyState(): Promise<EmergencyState> {
-    if (!this._demoMode) {
-      try {
-        const res = await fetch(`${this._baseUrl}/api/v1/emergency/status`, {
-          headers: this.buildHeaders(),
-        });
-        if (res.ok) {
-          const body = (await res.json()) as BackendEmergencyResponse;
-          const meta = body.metadata && typeof body.metadata === "object" ? body.metadata : undefined;
-          this._emergencyState = {
-            isPaused: Boolean(body.paused ?? body.emergency_paused),
-            pausedAt: meta?.paused_at ?? body.paused_at,
-            pausedBy: meta?.operator_id ?? body.operator_id,
-            reason: meta?.reason ?? body.reason,
-            scope: normalizeEmergencyScope(meta?.scope),
-          };
-          return { ...this._emergencyState };
-        }
-      } catch {
-        // Fallback to local state if server unreachable
-      }
+  private assertLiveConnection(): void {
+    if (!this._tenantId) throw new Error("Not signed in: live API connection requires an explicit tenant ID");
+    if (!this._authToken) throw new Error("Not signed in: live API connection requires a bearer token");
+    let parsed: URL;
+    try { parsed = new URL(this._baseUrl); }
+    catch { throw new Error("Live API connection requires a valid HTTP(S) base URL"); }
+    if (parsed.protocol !== "http:" && parsed.protocol !== "https:") {
+      throw new Error("Live API base URL must use HTTP or HTTPS");
     }
-    return { ...this._emergencyState };
+    if (parsed.username || parsed.password || parsed.search || parsed.hash) {
+      throw new Error("Live API base URL must not contain credentials, a query, or a fragment");
+    }
   }
-
+  private assertCurrentConnection(version: number): void {
+    if (version !== this._connectionVersion || this._demoMode) {
+      throw new Error("Live API connection changed or signed out; discard the response and refresh");
+    }
+  }
+  private async liveRequest(
+    path: string, init: RequestInit, label: string, networkFailure = `${label} unavailable`
+  ): Promise<Record<string, unknown>> {
+    this.assertLiveConnection();
+    const version = this._connectionVersion;
+    let res: Response;
+    try { res = await fetch(`${this._baseUrl}${path}`, { ...init, cache: "no-store", credentials: "omit" }); }
+    catch (err) {
+      this.assertCurrentConnection(version);
+      throw new Error(`${networkFailure}: ${err instanceof Error ? err.message : String(err)}`);
+    }
+    this.assertCurrentConnection(version);
+    if (!res.ok) throw new Error(`${label} failed (HTTP ${res.status}): ${await this.readApiError(res)}`);
+    let body: unknown;
+    try { body = await res.json(); }
+    catch { throw new Error(`${label} returned invalid JSON`); }
+    this.assertCurrentConnection(version);
+    if (!isRecord(body)) throw new Error(`${label} response must be a JSON object`);
+    return body;
+  }
+  private parseEmergencyState(body: BackendEmergencyResponse): EmergencyState {
+    const paused = body.paused ?? body.emergency_paused;
+    if (typeof paused !== "boolean" ||
+      (body.paused !== undefined && body.emergency_paused !== undefined && body.paused !== body.emergency_paused)) {
+      throw new Error("Live emergency response did not confirm a consistent boolean paused state");
+    }
+    const meta = isRecord(body.metadata) ? body.metadata : undefined;
+    return {
+      isPaused: paused,
+      pausedAt: optionalDate(meta?.paused_at ?? body.paused_at) ?? undefined,
+      pausedBy: optionalString(meta?.operator_id ?? body.operator_id) ?? undefined,
+      reason: optionalString(meta?.reason ?? body.reason) ?? undefined,
+      scope: normalizeEmergencyScope(optionalString(meta?.scope) ?? undefined),
+    };
+  }
+  public async getEmergencyState(): Promise<EmergencyState> {
+    if (this._demoMode) return { ...(this._emergencyState ?? INITIAL_EMERGENCY_STATE) };
+    const version = this._connectionVersion;
+    const body = await this.liveRequest(
+      "/api/v1/emergency/status", { headers: this.buildHeaders() }, "Live emergency status"
+    );
+    this.assertCurrentConnection(version);
+    return this.parseEmergencyState(body);
+  }
   public async triggerEmergencyPause(operatorId: string, reason: string): Promise<EmergencyState> {
     if (!this._demoMode) {
-      let res: Response;
-      try {
-        res = await fetch(`${this._baseUrl}/api/v1/emergency/pause`, {
-          method: "POST",
-          headers: this.buildHeaders(),
-          body: JSON.stringify({ operator_id: operatorId, reason }),
-        });
-      } catch (err) {
-        throw new Error(
-          `Emergency pause could not reach the live API: ${err instanceof Error ? err.message : String(err)}`
-        );
-      }
-      if (!res.ok) {
-        throw new Error(
-          `Emergency pause failed (HTTP ${res.status}): ${await this.readApiError(res)}`
-        );
-      }
-      const body = (await res.json()) as BackendEmergencyResponse;
-      const meta = body.metadata && typeof body.metadata === "object" ? body.metadata : undefined;
-      this._emergencyState = {
-        isPaused: Boolean(body.emergency_paused ?? body.paused ?? true),
-        pausedAt: meta?.paused_at ?? body.paused_at ?? new Date().toISOString(),
-        pausedBy: meta?.operator_id ?? body.operator_id ?? operatorId,
-        reason: meta?.reason ?? body.reason ?? reason,
-        scope: normalizeEmergencyScope(meta?.scope),
-      };
-      return { ...this._emergencyState };
+      const version = this._connectionVersion;
+      const body = await this.liveRequest("/api/v1/emergency/pause", {
+        method: "POST", headers: this.buildHeaders(), body: JSON.stringify({ reason }),
+      }, "Emergency pause", "Emergency pause could not reach the live API");
+      this.assertCurrentConnection(version);
+      const state = this.parseEmergencyState(body);
+      if (!state.isPaused) throw new Error("Live emergency response did not confirm the requested pause");
+      return state;
     }
-    this._emergencyState = {
-      isPaused: true,
-      pausedAt: new Date().toISOString(),
-      pausedBy: operatorId,
-      reason,
-      scope: "GLOBAL",
-    };
+    this._emergencyState = { isPaused: true, pausedAt: new Date().toISOString(), pausedBy: operatorId, reason, scope: "GLOBAL" };
     return { ...this._emergencyState };
   }
-
-  public async triggerEmergencyResume(operatorId: string): Promise<EmergencyState> {
+  public async triggerEmergencyResume(_operatorId: string): Promise<EmergencyState> {
     if (!this._demoMode) {
-      let res: Response;
-      try {
-        res = await fetch(`${this._baseUrl}/api/v1/emergency/resume`, {
-          method: "POST",
-          headers: this.buildHeaders(),
-          body: JSON.stringify({ operator_id: operatorId }),
-        });
-      } catch (err) {
-        throw new Error(
-          `Emergency resume could not reach the live API: ${err instanceof Error ? err.message : String(err)}`
-        );
-      }
-      if (!res.ok) {
-        throw new Error(
-          `Emergency resume failed (HTTP ${res.status}): ${await this.readApiError(res)}`
-        );
-      }
-      this._emergencyState = {
-        isPaused: false,
-        scope: "GLOBAL",
-      };
-      return { ...this._emergencyState };
+      const version = this._connectionVersion;
+      const body = await this.liveRequest("/api/v1/emergency/resume", {
+        method: "POST", headers: this.buildHeaders(), body: JSON.stringify({}),
+      }, "Emergency resume", "Emergency resume could not reach the live API");
+      this.assertCurrentConnection(version);
+      const state = this.parseEmergencyState(body);
+      if (state.isPaused) throw new Error("Live emergency response did not confirm the requested resume");
+      return state;
     }
-    this._emergencyState = {
-      isPaused: false,
-      scope: "GLOBAL",
-    };
+    this._emergencyState = { isPaused: false, scope: "GLOBAL" };
     return { ...this._emergencyState };
   }
+  public getScenarios(): DemoScenario[] { return this._demoMode ? DEMO_SCENARIOS : []; }
 
-  public getScenarios(): DemoScenario[] {
-    return DEMO_SCENARIOS;
-  }
-
-  private mapBackendApproval(backendApp: BackendApprovalRecord, existing?: ApprovalItem): ApprovalItem {
-    const nowIso = new Date().toISOString();
-    const createdAt = backendApp.requested_at ?? backendApp.created_at ?? existing?.createdAt ?? nowIso;
-    const defaultExpires = new Date(Date.parse(createdAt) + 24 * 60 * 60 * 1000 || Date.now() + 24 * 60 * 60 * 1000).toISOString();
-    const amountMinor =
-      typeof backendApp.amount_minor === "number" && Number.isFinite(backendApp.amount_minor)
-        ? backendApp.amount_minor
-        : existing?.howMuch.amountMinor ?? 0;
-    const currency = (backendApp.currency ?? existing?.howMuch.currency ?? "INR").toUpperCase();
-    const tenantId = backendApp.tenant_id ?? existing?.tenantId ?? this._tenantId;
-    const actionId = backendApp.action_id ?? existing?.actionId ?? `act_${backendApp.approval_id}`;
-    const agentId = backendApp.agent_id ?? existing?.who.agentId ?? "unknown_agent";
-    const principalId = backendApp.principal_id ?? existing?.who.principalId ?? "unknown_principal";
-    const merchantId = backendApp.merchant_id ?? existing?.merchant.merchantId ?? "unknown_merchant";
-    const productId = backendApp.resource_id ?? existing?.product.productId ?? "unknown_resource";
-    const variantId = backendApp.variant_id ?? backendApp.resource_id ?? existing?.product.variantId ?? productId;
-
-    if (existing) {
-      return {
-        ...existing,
-        id: backendApp.approval_id,
-        tenantId,
-        actionId,
-        actionVersion:
-          typeof backendApp.action_version === "number"
-            ? backendApp.action_version
-            : existing.actionVersion,
-        status: normalizeApprovalStatus(backendApp.status ?? existing.status),
-        createdAt,
-        expiresAt: backendApp.expires_at ?? existing.expiresAt,
-        who: {
-          ...existing.who,
-          agentId: backendApp.agent_id ?? existing.who.agentId,
-          agentName: backendApp.agent_name ?? existing.who.agentName,
-          principalId: backendApp.principal_id ?? existing.who.principalId,
-          principalName: backendApp.principal_name ?? existing.who.principalName,
-          organization: backendApp.organization ?? existing.who.organization,
-        },
-        howMuch: {
-          ...existing.howMuch,
-          amountMinor,
-          currency,
-          formatted: formatMinorCurrency(amountMinor, currency),
-          exchangeRateNotice: backendApp.exchange_rate_notice ?? existing.howMuch.exchangeRateNotice,
-        },
-        risk: {
-          ...existing.risk,
-          factors: Array.isArray(backendApp.risk_factors)
-            ? backendApp.risk_factors
-            : existing.risk.factors ?? [],
-        },
-        conflicts: Array.isArray(backendApp.conflicts) ? backendApp.conflicts : existing.conflicts ?? [],
-      };
-    }
-
+  private mapBackendApproval(record: BackendApprovalRecord): ApprovalItem {
+    const amountMinor = optionalMinor(record.amount_minor);
+    const currency = optionalString(record.currency)?.trim().toUpperCase() ?? null;
     return {
-      id: backendApp.approval_id,
-      tenantId,
-      actionId,
-      actionVersion: typeof backendApp.action_version === "number" ? backendApp.action_version : 1,
-      status: normalizeApprovalStatus(backendApp.status),
-      createdAt,
-      expiresAt: backendApp.expires_at ?? defaultExpires,
+      id: record.approval_id,
+      tenantId: optionalString(record.tenant_id), actionId: optionalString(record.action_id),
+      actionVersion: optionalMinor(record.action_version), status: normalizeApprovalStatus(record.status),
+      createdAt: optionalDate(record.requested_at ?? record.created_at), expiresAt: optionalDate(record.expires_at),
       who: {
-        agentId,
-        agentName: backendApp.agent_name ?? agentId,
-        principalId,
-        principalName: backendApp.principal_name ?? principalId,
-        organization: backendApp.organization ?? tenantId,
+        agentId: optionalString(record.agent_id), agentName: optionalString(record.agent_name),
+        principalId: optionalString(record.principal_id), principalName: optionalString(record.principal_name),
+        organization: optionalString(record.organization),
       },
-      what: {
-        actionType: backendApp.action_type ?? "COMMERCE_PURCHASE",
-        actionDescription:
-          backendApp.action_description ?? `Authorize action ${actionId} (${productId})`,
-        domain: backendApp.domain ?? "commerce",
-      },
-      why: {
-        intentPurpose:
-          backendApp.intent_purpose ??
-          backendApp.reason ??
-          "Autonomous transaction awaiting human authorization",
-        justification:
-          backendApp.justification ??
-          backendApp.reason ??
-          "Exceeds autonomous policy threshold or requires operator review",
-        budgetTag: backendApp.budget_tag ?? "POLICY-GATED",
-      },
-      howMuch: {
-        amountMinor,
-        currency,
-        formatted: formatMinorCurrency(amountMinor, currency),
-        exchangeRateNotice: backendApp.exchange_rate_notice,
-      },
-      merchant: {
-        merchantId,
-        name: backendApp.merchant_name ?? merchantId,
-        isVerified: Boolean(backendApp.merchant_verified ?? true),
-        trustScore:
-          typeof backendApp.merchant_trust_score === "number" &&
-          Number.isFinite(backendApp.merchant_trust_score)
-            ? backendApp.merchant_trust_score
-            : 85,
-      },
-      product: {
-        productId,
-        variantId,
-        title: backendApp.product_title ?? productId,
-        sku: backendApp.sku ?? variantId,
-        category: backendApp.category ?? "commerce",
-      },
+      what: { actionType: optionalString(record.action_type), actionDescription: optionalString(record.action_description), domain: optionalString(record.domain) },
+      why: { intentPurpose: optionalString(record.intent_purpose), justification: optionalString(record.justification), budgetTag: optionalString(record.budget_tag) },
+      howMuch: { amountMinor, currency, formatted: formatMinorCurrency(amountMinor, currency), exchangeRateNotice: optionalString(record.exchange_rate_notice) },
+      merchant: { merchantId: optionalString(record.merchant_id), name: optionalString(record.merchant_name), isVerified: typeof record.merchant_verified === "boolean" ? record.merchant_verified : null, trustScore: optionalFiniteNumber(record.merchant_trust_score) },
+      product: { productId: optionalString(record.resource_id), variantId: optionalString(record.variant_id), title: optionalString(record.product_title), sku: optionalString(record.sku), category: optionalString(record.category) },
       evidence: {
-        priceSource: backendApp.price_source ?? "Backend Authoritative Catalog",
-        observedPriceMinor:
-          typeof backendApp.observed_price_minor === "number" &&
-          Number.isFinite(backendApp.observed_price_minor)
-            ? backendApp.observed_price_minor
-            : amountMinor,
-        inventorySnapshot:
-          typeof backendApp.inventory_snapshot === "number" &&
-          Number.isFinite(backendApp.inventory_snapshot)
-            ? backendApp.inventory_snapshot
-            : 0,
-        snapshotTimestamp: backendApp.snapshot_timestamp ?? createdAt,
-        hashSha256: backendApp.evidence_hash ?? "pending-evidence-digest",
+        priceSource: optionalString(record.price_source), observedPriceMinor: optionalMinor(record.observed_price_minor),
+        inventorySnapshot: optionalMinor(record.inventory_snapshot), snapshotTimestamp: optionalDate(record.snapshot_timestamp), hashSha256: optionalString(record.evidence_hash),
       },
       policy: {
-        policyVersion: backendApp.policy_version ?? "pol_live_v1",
-        triggeredRule:
-          backendApp.triggered_rule ?? "Policy threshold requires human authorization (§20)",
-        dailyLimitMinor:
-          typeof backendApp.daily_limit_minor === "number" &&
-          Number.isFinite(backendApp.daily_limit_minor)
-            ? backendApp.daily_limit_minor
-            : 0,
-        currentDailySpentMinor:
-          typeof backendApp.current_daily_spent_minor === "number" &&
-          Number.isFinite(backendApp.current_daily_spent_minor)
-            ? backendApp.current_daily_spent_minor
-            : 0,
-        singleActionLimitMinor:
-          typeof backendApp.single_action_limit_minor === "number" &&
-          Number.isFinite(backendApp.single_action_limit_minor)
-            ? backendApp.single_action_limit_minor
-            : 0,
+        policyVersion: optionalString(record.policy_version), triggeredRule: optionalString(record.triggered_rule),
+        dailyLimitMinor: optionalMinor(record.daily_limit_minor), currentDailySpentMinor: optionalMinor(record.current_daily_spent_minor), singleActionLimitMinor: optionalMinor(record.single_action_limit_minor),
       },
       risk: {
-        level: backendApp.risk_level ?? "MEDIUM",
-        score:
-          typeof backendApp.risk_score === "number" && Number.isFinite(backendApp.risk_score)
-            ? backendApp.risk_score
-            : 0.5,
-        factors: Array.isArray(backendApp.risk_factors) ? backendApp.risk_factors : [],
+        level: ["LOW", "MEDIUM", "HIGH", "CRITICAL"].includes(record.risk_level ?? "") ? record.risk_level as ApprovalItem["risk"]["level"] : null,
+        score: optionalFiniteNumber(record.risk_score),
+        factors: Array.isArray(record.risk_factors) && record.risk_factors.every((factor) => isRecord(factor) && optionalString(factor.code) && optionalString(factor.description) && optionalFiniteNumber(factor.weight) !== null) ? record.risk_factors : null,
       },
       recommendation: {
-        advisor: backendApp.advisor ?? "DECISION_ENGINE",
-        action: backendApp.recommendation_action ?? "REVIEW",
-        confidence:
-          typeof backendApp.confidence === "number" && Number.isFinite(backendApp.confidence)
-            ? backendApp.confidence
-            : 0.85,
-        rationale:
-          backendApp.rationale ??
-          "Policy or advisory engine escalated this transaction for human approval.",
+        advisor: record.advisor === "JEV" || record.advisor === "DECISION_ENGINE" ? record.advisor : null,
+        action: ["ALLOW", "REVIEW", "DENY", "ESCALATE"].includes(record.recommendation_action ?? "") ? record.recommendation_action as ApprovalItem["recommendation"]["action"] : null,
+        confidence: optionalFiniteNumber(record.confidence), rationale: optionalString(record.rationale),
       },
-      conflicts: Array.isArray(backendApp.conflicts) ? backendApp.conflicts : [],
+      conflicts: Array.isArray(record.conflicts) && record.conflicts.every((conflict) => isRecord(conflict) && optionalString(conflict.type) && ["LOW", "MEDIUM", "HIGH", "CRITICAL"].includes(conflict.severity) && optionalString(conflict.description) && typeof conflict.asserted === "string" && typeof conflict.verified === "string") ? record.conflicts : null,
     };
   }
-
   public async getApprovals(): Promise<ApprovalItem[]> {
-    if (this._demoMode) {
-      return [...this._demoApprovals];
+    if (this._demoMode) return structuredClone(this._demoApprovals);
+    const sequence = ++this._approvalReadSequence;
+    const version = this._connectionVersion;
+    this._approvals = [];
+    const body = await this.liveRequest("/api/v1/approvals", { headers: this.buildHeaders() }, "Live approvals");
+    this.assertCurrentConnection(version);
+    if (!Array.isArray(body.approvals) || !body.approvals.every((record) => isRecord(record) && optionalString(record.approval_id))) {
+      throw new Error("Live approvals response did not include a valid approvals array");
     }
-
-    try {
-      const res = await fetch(`${this._baseUrl}/api/v1/approvals`, {
-        headers: this.buildHeaders(),
-      });
-      if (res.ok) {
-        const data = (await res.json()) as BackendApprovalsResponse;
-        if (Array.isArray(data.approvals)) {
-          const mapped = data.approvals.map((backendApp) => {
-            const existing = this._approvals.find(
-              (m) => m.id === backendApp.approval_id || m.actionId === backendApp.action_id
-            );
-            return this.mapBackendApproval(backendApp, existing);
-          });
-          this._approvals = mapped;
-          return mapped;
-        }
-      }
-    } catch {
-      // Fallback to cached approvals on network error
+    if (sequence !== this._approvalReadSequence) throw new Error("Live approvals request superseded; refresh before deciding");
+    if (body.approvals.some((record) => record.tenant_id !== undefined && record.tenant_id !== this._tenantId)) {
+      throw new Error("Live approvals response contains a different tenant");
     }
-    return [...this._approvals];
+    this._approvals = body.approvals.map((record) => this.mapBackendApproval(record as BackendApprovalRecord));
+    return structuredClone(this._approvals);
   }
-
   private async readApiError(res: Response): Promise<string> {
     try {
-      const body = (await res.json()) as BackendApiErrorBody;
-      const code = body?.error?.code;
-      const message = body?.error?.message;
-      if (code || message) {
-        return `${code ?? "ERROR"} - ${message ?? "request failed"}`;
+      const body: unknown = await res.json();
+      const error = isRecord(body) && isRecord(body.error) ? body.error : null;
+      if (error && (optionalString(error.code) || optionalString(error.message))) {
+        return `${optionalString(error.code) ?? "ERROR"} - ${optionalString(error.message) ?? "request failed"}`;
       }
-    } catch {
-      // Non-JSON error body; fall through to status text
-    }
+    } catch { /* Non-JSON errors retain the HTTP status in the caller's message. */ }
     return res.statusText || "request failed";
   }
-
-  public async resolveApproval(
-    approvalId: string,
-    decision: "APPROVED" | "REJECTED",
-    reason?: string
-  ): Promise<ApprovalItem> {
+  public async resolveApproval(approvalId: string, decision: "APPROVED" | "REJECTED", reason?: string): Promise<ApprovalItem> {
     const queue = this._demoMode ? this._demoApprovals : this._approvals;
-    const itemIndex = queue.findIndex((a) => a.id === approvalId);
-    if (itemIndex === -1) {
-      throw new Error(
-        `Approval '${approvalId}' is not in the current approval queue; refresh before deciding`
-      );
-    }
-
-    // Live mode: the backend is the authority. A grant/reject that the server
-    // did not confirm must surface as an error, never as local success (§2.4, §20).
-    let executionNote = "";
-    let recordedApprover = "authenticated operator";
-    if (!this._demoMode) {
-      const subAction = decision === "APPROVED" ? "approve" : "reject";
-      // The server derives the approver from the authenticated credential. Sending
-      // an approver_id from the browser would be a forged approval attempt (§20).
-      const res = await fetch(
-        `${this._baseUrl}/api/v1/approvals/${encodeURIComponent(approvalId)}/${subAction}`,
-        {
-          method: "POST",
-          headers: this.buildHeaders(),
-          body: JSON.stringify({ reason: reason || "Control Center Decision" }),
-        }
-      );
-      if (!res.ok) {
-        throw new Error(
-          `Approval ${subAction} failed (HTTP ${res.status}): ${await this.readApiError(res)}`
-        );
-      }
-
-      const decisionBody = (await res
-        .json()
-        .catch(() => ({}))) as BackendApprovalDecisionResponse;
-      if (typeof decisionBody?.approver_id === "string" && decisionBody.approver_id) {
-        recordedApprover = decisionBody.approver_id;
-      }
-
-      if (decision === "APPROVED") {
-        const item = queue[itemIndex];
-        const execRes = await fetch(
-          `${this._baseUrl}/api/v1/approvals/${encodeURIComponent(approvalId)}/execute`,
-          {
-            method: "POST",
-            headers: this.buildHeaders(),
-            body: JSON.stringify({
-              action_id: item.actionId,
-              amount_minor: item.howMuch.amountMinor,
-              currency: item.howMuch.currency,
-              resource_id: item.product.productId,
-              variant_id: item.product.variantId,
-            }),
-          }
-        );
-        if (!execRes.ok) {
-          throw new Error(
-            `Approval granted, but execution failed (HTTP ${execRes.status}): ${await this.readApiError(execRes)}`
-          );
-        }
-        const execResult = (await execRes
-          .json()
-          .catch(() => ({}))) as BackendApprovalExecuteResponse;
-        if (execResult.status === "COMPLETED") {
-          executionNote = ` [executed: order ${execResult.order_id ?? "pending"}]`;
-        } else {
-          executionNote = ` [execution ${execResult.status ?? "UNKNOWN"}: ${execResult.rejection_reason ?? "no reason provided"}]`;
-        }
-      }
-    } else {
-      recordedApprover = "demo operator";
-    }
-
+    const itemIndex = queue.findIndex((item) => item.id === approvalId);
+    if (itemIndex === -1) throw new Error(`Approval '${approvalId}' is not in the current approval queue; refresh before deciding`);
     const base = queue[itemIndex];
-    const updated: ApprovalItem = {
-      ...base,
-      status: decision,
-      policy: {
-        ...base.policy,
-        triggeredRule: `${base.policy.triggeredRule} [${decision} by ${recordedApprover}: ${reason || "Verified"}]${executionNote}`,
-      },
-    };
+    const connectionVersion = this._connectionVersion;
+    let executionNote = "";
+    let recordedApprover = "demo operator";
+    if (!this._demoMode) {
+      this.assertLiveConnection();
+      if (base.status !== "PENDING" || base.tenantId !== this._tenantId || (decision === "APPROVED" && !hasApprovalExecutionBinding(base))) {
+        throw new Error("Approval binding or pending status is unknown; refresh before deciding");
+      }
+      // A mutation may have reached the server even if its response is lost.
+      // Require a fresh queue before any retry and discard older refreshes.
+      this._approvals = this._approvals.filter((item) => item.id !== approvalId);
+      this._approvalReadSequence++;
+      const subAction = decision === "APPROVED" ? "approve" : "reject";
+      // Server derives the approver from the credential. Never assert approver_id.
+      const body = await this.liveRequest(`/api/v1/approvals/${encodeURIComponent(approvalId)}/${subAction}`, {
+        method: "POST", headers: this.buildHeaders(), body: JSON.stringify({ reason: reason || "Control Center Decision" }),
+      }, `Approval ${subAction}`);
+      this.assertCurrentConnection(connectionVersion);
+      if (body.status !== decision || (body.approval_id !== undefined && body.approval_id !== approvalId)) {
+        this._approvals = [];
+        throw new Error(`Live approval response did not confirm ${decision} status; refresh before deciding`);
+      }
+      recordedApprover = optionalString(body.approver_id) ?? "Unknown approver";
+      if (decision === "APPROVED") {
+        const result = await this.liveRequest(`/api/v1/approvals/${encodeURIComponent(approvalId)}/execute`, {
+          method: "POST", headers: this.buildHeaders(), body: JSON.stringify({
+          action_id: base.actionId, amount_minor: base.howMuch.amountMinor, currency: base.howMuch.currency,
+          resource_id: base.product.productId, ...(base.product.variantId ? { variant_id: base.product.variantId } : {}),
+          ...(base.why.intentPurpose ? { intent_purpose: base.why.intentPurpose } : {}),
+        }),
+        }, "Approval granted, but execution");
+        this.assertCurrentConnection(connectionVersion);
+        if (!optionalString(result.status)) {
+          this._approvals = [];
+          throw new Error("Approval granted, but execution response did not confirm a status; refresh");
+        }
+        executionNote = result.status === "COMPLETED"
+          ? ` [executed: order ${optionalString(result.order_id) ?? "Unknown"}]`
+          : ` [execution ${result.status}: ${optionalString(result.rejection_reason) ?? "reason Unknown"}]`;
+      }
+    }
+    const updated: ApprovalItem = { ...base, status: decision, policy: { ...base.policy,
+      triggeredRule: `${base.policy.triggeredRule ?? "Policy rule Unknown"} [${decision} by ${recordedApprover}: ${reason || "No note supplied"}]${executionNote}`,
+    } };
     queue[itemIndex] = updated;
-    return updated;
+    return structuredClone(updated);
   }
-
   public async getMetrics(): Promise<MetricsResponse> {
-    if (!this._demoMode) {
-      try {
-        const res = await fetch(`${this._baseUrl}/api/v1/metrics`, {
-          headers: this.buildHeaders(),
-        });
-        if (res.ok) {
-          return (await res.json()) as MetricsResponse;
-        }
-      } catch {
-        // Fallback
-      }
+    if (this._demoMode) return { status: "healthy", metrics: {}, demo: true };
+    const version = this._connectionVersion;
+    const body = await this.liveRequest("/api/v1/metrics", { headers: this.buildHeaders() }, "Live metrics");
+    this.assertCurrentConnection(version);
+    if (!isRecord(body.metrics) || body.demo === true) throw new Error("Live metrics response did not include live metrics");
+    if (body.status !== undefined && body.status !== null && optionalString(body.status) === null) {
+      throw new Error("Live metrics response included an invalid status");
     }
-    return { status: "healthy", metrics: {}, demo: true };
+    return { ...body, status: optionalString(body.status) ?? undefined } as MetricsResponse;
   }
-
   public async executeAction(payload: Record<string, unknown>): Promise<ActionExecutionResponse> {
-    if (!this._demoMode) {
-      const res = await fetch(`${this._baseUrl}/api/v1/actions`, {
-        method: "POST",
-        headers: this.buildHeaders(),
-        body: JSON.stringify(payload),
-      });
-      if (!res.ok) {
-        throw new Error(
-          `Action execution failed (HTTP ${res.status}): ${await this.readApiError(res)}`
-        );
-      }
-      return (await res.json()) as ActionExecutionResponse;
-    }
-    return { status: "COMPLETED", decision: "ALLOW", order_id: `ord_${Date.now()}` };
+    if (this._demoMode) return { status: "COMPLETED", decision: "ALLOW", order_id: `ord_${Date.now()}` };
+    const version = this._connectionVersion;
+    const body = await this.liveRequest("/api/v1/actions", {
+      method: "POST", headers: this.buildHeaders(), body: JSON.stringify(payload),
+    }, "Action execution");
+    this.assertCurrentConnection(version);
+    if (!optionalString(body.status)) throw new Error("Live action execution response did not include a status");
+    return body as ActionExecutionResponse;
   }
-
   public async getCatalog(): Promise<CatalogResponse> {
-    if (!this._demoMode) {
-      try {
-        const res = await fetch(`${this._baseUrl}/agent/catalog`, {
-          headers: this.buildHeaders(),
-        });
-        if (res.ok) {
-          return (await res.json()) as CatalogResponse;
-        }
-      } catch {
-        // Fallback
-      }
-    }
-    return { products: [] };
+    if (this._demoMode) return { products: [] };
+    const version = this._connectionVersion;
+    const body = await this.liveRequest("/agent/catalog", { headers: this.buildHeaders() }, "Live catalog");
+    this.assertCurrentConnection(version);
+    if (!Array.isArray(body.products) || !body.products.every(isRecord)) throw new Error("Live catalog response did not include a products array");
+    return body as CatalogResponse;
   }
-
-  public executeScenario(
-    scenarioId: string,
-    onStepUpdate?: (step: PipelineStep, index: number) => void
-  ): Promise<PipelineExecution> {
-    const scenario = DEMO_SCENARIOS.find((s) => s.id === scenarioId) || DEMO_SCENARIOS[0];
+  public async executeScenario(scenarioId: string, onStepUpdate?: (step: PipelineStep, index: number) => void): Promise<PipelineExecution> {
+    if (!this._demoMode) throw new Error("Scenario simulations are available only in demo mode");
+    const scenario = DEMO_SCENARIOS.find((item) => item.id === scenarioId);
+    if (!scenario) throw new Error("Unknown demo scenario");
+    const version = this._connectionVersion;
     const executionId = `exec_${scenario.id}_${Date.now()}`;
     const startedAt = new Date().toISOString();
-
-    return new Promise((resolve) => {
-      const stepsCopy: PipelineStep[] = scenario.steps.map((st) => ({
-        ...st,
-        status: "IDLE",
-        timestamp: undefined,
-      }));
-
-      let currentStepIndex = 0;
-      const stepInterval = setInterval(() => {
-        if (currentStepIndex < stepsCopy.length) {
-          const originalStep = scenario.steps[currentStepIndex];
-          const updatedStep: PipelineStep = {
-            ...originalStep,
-            status: originalStep.status,
-            timestamp: new Date().toISOString(),
-          };
-          stepsCopy[currentStepIndex] = updatedStep;
-          if (onStepUpdate) {
-            onStepUpdate(updatedStep, currentStepIndex);
-          }
-          currentStepIndex++;
+    return new Promise((resolve, reject) => {
+      const steps: PipelineStep[] = scenario.steps.map((step) => ({ ...step, status: "IDLE", timestamp: undefined }));
+      let current = 0;
+      const interval = setInterval(() => {
+        if (!this._demoMode || version !== this._connectionVersion) {
+          clearInterval(interval); reject(new Error("Demo simulation cancelled after workspace change")); return;
+        }
+        if (current < steps.length) {
+          const step = { ...scenario.steps[current], timestamp: new Date().toISOString() };
+          steps[current] = step; onStepUpdate?.(step, current); current++;
         } else {
-          clearInterval(stepInterval);
-          const hasFailure = stepsCopy.some((s) => s.status === "FAILED");
-          const hasReview = stepsCopy.some((s) => s.status === "WARNING");
-          const overallStatus = hasFailure ? "FAILED" : hasReview ? "BLOCKED" : "COMPLETED";
-
-          resolve({
-            executionId,
-            scenarioId: scenario.id,
-            actionId: `act_${scenario.id}`,
-            tenantId: "tenant_corp_alpha",
-            agentId: "ag_procure_42",
-            amountMinor: scenario.parameters.agentAmountMinor,
-            currency: scenario.parameters.currency,
-            startedAt,
-            completedAt: new Date().toISOString(),
-            overallStatus,
-            steps: stepsCopy,
+          clearInterval(interval);
+          resolve({ executionId, scenarioId: scenario.id, actionId: `act_${scenario.id}`,
+            tenantId: "tenant_corp_alpha", agentId: "ag_procure_42", amountMinor: scenario.parameters.agentAmountMinor,
+            currency: scenario.parameters.currency, startedAt, completedAt: new Date().toISOString(),
+            overallStatus: steps.some((step) => step.status === "FAILED") ? "FAILED" : steps.some((step) => step.status === "WARNING") ? "BLOCKED" : "COMPLETED", steps,
           });
         }
       }, 350);

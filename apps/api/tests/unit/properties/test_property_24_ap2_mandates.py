@@ -472,8 +472,11 @@ def test_ap2_mandate_fails_closed_without_trust_anchor_and_verifies_http_endpoin
     assert s_body_key == 422
     assert b_body_key["error"]["code"] == "INVALID_REQUEST_BODY"
 
-    # 5. HTTP endpoint verifies against configured tenant trust anchor
-    s_ok, b_ok = client.post(
+    # 5. HTTP endpoint verifies against configured tenant trust anchor.
+    # F-62 / ADR-0016 §3 step 8 / ADR-0025: the mandate must bind to a server-side checkout,
+    # so an unknown checkout id is rejected and the mandate is built from a real ACP session
+    # (amount, currency, payee, and line items all come from that AgentPay-priced cart).
+    s_unknown, b_unknown = client.post(
         "/api/v1/protocols/ap2/v0.2/checkouts/cs_01/mandates",
         json_body={
             "checkout_jwt": checkout_jwt,
@@ -481,7 +484,65 @@ def test_ap2_mandate_fails_closed_without_trust_anchor_and_verifies_http_endpoin
             "payment_mandate_sd_jwt": pm_sd_jwt,
         },
     )
-    assert s_ok == 200
+    assert s_unknown == 404
+    assert b_unknown["error"]["code"] == "CHECKOUT_NOT_FOUND"
+
+    s_cs, b_cs = (
+        ApiTestClient(app_with_anchor)
+        .as_agent("agent_01")
+        .post(
+            "/api/v1/acp/checkout_sessions",
+            json_body={"items": [{"variant_id": "var_01", "quantity": 1}]},
+            headers={"API-Version": "2026-04-17", "Idempotency-Key": "p24-ap2-session"},
+        )
+    )
+    assert s_cs == 201, b_cs
+    session_id = b_cs["id"]
+    assert b_cs["cart"]["total_minor"] == 129900
+    bound_checkout_jwt = jwt.encode(
+        {
+            "order_id": session_id,
+            "merchant_id": "merch_01",
+            "line_items": [{"variant_id": "var_01", "quantity": 1}],
+            "iat": iat,
+            "exp": exp,
+        },
+        priv_key,
+        algorithm="ES256",
+    )
+    bound_hash = _base64url_encode(hashlib.sha256(bound_checkout_jwt.encode("ascii")).digest())
+    bound_co_sd_jwt = _make_sd_jwt(
+        {
+            "vct": "mandate.checkout.1",
+            "merchant_id": "merch_01",
+            "checkout_hash": bound_hash,
+            "iat": iat,
+            "exp": exp,
+        },
+        [],
+        priv_key,
+    )
+    bound_pm_sd_jwt = _make_sd_jwt(
+        {
+            "vct": "mandate.payment.1",
+            "transaction_id": bound_hash,
+            "payment_amount": {"amount": 129900, "currency": "INR"},
+            "payee": {"id": "merch_01"},
+            "iat": iat,
+            "exp": exp,
+        },
+        [],
+        priv_key,
+    )
+    s_ok, b_ok = client.post(
+        f"/api/v1/protocols/ap2/v0.2/checkouts/{session_id}/mandates",
+        json_body={
+            "checkout_jwt": bound_checkout_jwt,
+            "checkout_mandate_sd_jwt": bound_co_sd_jwt,
+            "payment_mandate_sd_jwt": bound_pm_sd_jwt,
+        },
+    )
+    assert s_ok == 200, b_ok
     assert b_ok["status"] == "VERIFIED"
-    assert b_ok["amount_minor"] == 2500
-    assert b_ok["currency"] == "USD"
+    assert b_ok["amount_minor"] == 129900
+    assert b_ok["currency"] == "INR"

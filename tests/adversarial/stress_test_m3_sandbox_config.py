@@ -403,16 +403,31 @@ def probe_3_network_timeout_mapping() -> dict[str, Any]:
         )
         results["passed"] = False
 
-    # 3.2 Simulated network timeout in get_payment
-    get_attempt = provider_timeout.get_payment(
-        tenant_id="tenant_01", attempt_id="order_timeout_rec_99"
-    )
-    if get_attempt.status == PaymentStatus.UNKNOWN:
-        results["checks"].append({"test": "get_payment_status_unknown", "status": "PASS"})
+    # 3.2 Simulated network timeout in get_payment for an attempt this provider never saw.
+    # F-42 (bugfix.md 2.11): the provider must not fabricate amount, currency, intent, or
+    # idempotency context. With no known context it raises a typed reconciliation error;
+    # with known context it returns UNKNOWN carrying the stored values.
+    try:
+        get_attempt = provider_timeout.get_payment(
+            tenant_id="tenant_01", attempt_id="order_timeout_rec_99"
+        )
+    except InvalidPaymentError as exc:
+        if "reconciliation required" in str(exc).lower():
+            results["checks"].append({"test": "get_payment_status_unknown", "status": "PASS"})
+        else:
+            log(f"  [-] FAIL: get_payment timeout raised without reconciliation guidance: {exc}")
+            results["checks"].append({"test": "get_payment_status_unknown", "status": "FAIL"})
+            results["passed"] = False
     else:
-        log(f"  [-] FAIL: get_payment returned {get_attempt.status} instead of UNKNOWN on timeout")
-        results["checks"].append({"test": "get_payment_status_unknown", "status": "FAIL"})
-        results["passed"] = False
+        if get_attempt.status == PaymentStatus.UNKNOWN and get_attempt.amount.minor_units != 0:
+            results["checks"].append({"test": "get_payment_status_unknown", "status": "PASS"})
+        else:
+            log(
+                f"  [-] FAIL: get_payment returned {get_attempt.status} / {get_attempt.amount} "
+                "instead of UNKNOWN without fabricated context on timeout"
+            )
+            results["checks"].append({"test": "get_payment_status_unknown", "status": "FAIL"})
+            results["passed"] = False
 
     # 3.3 Secret redaction in HTTP error responses
     canary_sec = "sec_ultra_sensitive_secret_32bytes"
@@ -444,8 +459,6 @@ def probe_3_network_timeout_mapping() -> dict[str, Any]:
         key_secret=canary_sec,
         transport=leaking_error_transport,
     )
-
-    from agentpay.domain.errors import InvalidPaymentError
 
     try:
         provider_redact.create_payment(
@@ -738,6 +751,7 @@ def probe_7_refund_validation_and_safe_receipt() -> dict[str, Any]:
                         "status": "created",
                         "amount": body.get("amount", 10000),
                         "currency": body.get("currency", "INR"),
+                        "notes": body.get("notes", {}),
                     }
                 ).encode("utf-8"),
                 {"Content-Type": "application/json"},
@@ -751,7 +765,11 @@ def probe_7_refund_validation_and_safe_receipt() -> dict[str, Any]:
                         "amount": 10000,
                         "currency": "INR",
                         "status": "captured",
-                        "notes": {"tenant_id": "tenant_01", "intent_id": "intent_test_01"},
+                        "notes": {
+                            "tenant_id": "tenant_01",
+                            "intent_id": "intent_test_01",
+                            "idempotency_key": "idem_test_refund",
+                        },
                     }
                 ).encode("utf-8"),
                 {"Content-Type": "application/json"},
@@ -765,6 +783,9 @@ def probe_7_refund_validation_and_safe_receipt() -> dict[str, Any]:
                         "id": "rfnd_test_rzp_99999",
                         "amount": body.get("amount", 10000),
                         "currency": "INR",
+                        "payment_id": "pay_test_rzp_67890",
+                        "status": "processed",
+                        "notes": body.get("notes", {}),
                     }
                 ).encode("utf-8"),
                 {"Content-Type": "application/json"},

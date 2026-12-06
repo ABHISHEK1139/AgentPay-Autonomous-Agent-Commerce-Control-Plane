@@ -11,7 +11,8 @@ Adversarial attack simulations verifying:
 
 from __future__ import annotations
 
-from datetime import UTC, datetime
+from dataclasses import replace
+from datetime import UTC, datetime, timedelta
 
 import pytest
 from test_purchase_flow import setup_orchestrator
@@ -23,12 +24,13 @@ from agentpay.domain.action_request import (
     Intent,
     ResourceRef,
 )
-from agentpay.domain.approval import ApprovalBinding, ApprovalStatus
+from agentpay.domain.approval import ApprovalAlreadyConsumedError, ApprovalBinding, ApprovalStatus
 from agentpay.domain.commerce import Product, ProductVariant
 from agentpay.domain.errors import (
     ApprovalBindingMismatchError,
     CrossTenantAccessError,
     FinancialSafetyBudgetExceededError,
+    IdempotencyConflictError,
     InvalidApprovalTransitionError,
     LoopBudgetExceededError,
 )
@@ -317,8 +319,9 @@ def test_adversarial_cross_tenant_isolation_breach() -> None:
 def test_adversarial_approval_binding_reuse_and_mutation_attack() -> None:
     """Attack 5 (§20): Attacker attempts to reuse an approval or mutate action after approval.
 
-    Approval binds strictly to (action_id, amount, merchant_id, resource_id, currency, version, tenant_id).
-    Any mutation must raise ApprovalBindingMismatchError.
+    Fresh requests must match the approval; mutations of a completed execution's
+    key must raise IdempotencyConflictError (ADR-0026, ADR-0033). Identical retries
+    return the original outcome without repeating any financial or inventory effect.
     """
     (
         orchestrator,
@@ -327,9 +330,9 @@ def test_adversarial_approval_binding_reuse_and_mutation_attack() -> None:
         _,
         _,
         _,
-        _,
-        _,
-        _,
+        variant_repo,
+        inventory_repo,
+        payment_provider,
         _,
         approval_repo,
     ) = setup_orchestrator()
@@ -354,12 +357,21 @@ def test_adversarial_approval_binding_reuse_and_mutation_attack() -> None:
         binding=binding,
         status=ApprovalStatus.PENDING,
         requested_at=datetime.now(UTC),
+        execution_expires_at=datetime.now(UTC) + timedelta(minutes=5),
     )
     approved = approval.approve(approver_id="manager_bob", decided_at=datetime.now(UTC))
     approval_repo.save("tenant_01", approved)
 
-    # Attack: Attacker mutates amount to ₹20,000 (2000000 minor units) while presenting appr_01
-    tampered_action = ActionRequest(
+    # Keep the approved price executable so the valid continuation verifies that
+    # rejected attacks did not consume the approval or reserve inventory.
+    variant = variant_repo.get("tenant_01", "var_01")
+    assert variant is not None
+    variant_repo.save("tenant_01", replace(variant, price=binding.amount))
+    inventory_before = inventory_repo.get("tenant_01", "var_01")
+    assert inventory_before is not None
+    order_repo = orchestrator._order_repo
+    assert order_repo is not None
+    valid_action = ActionRequest(
         action_id="act_approved_01",
         tenant_id="tenant_01",
         principal_id="user_01",
@@ -368,45 +380,83 @@ def test_adversarial_approval_binding_reuse_and_mutation_attack() -> None:
         action="purchase",
         resource=ResourceRef(type="product", id="prod_01"),
         requested_at=datetime.now(UTC),
-        intent=Intent(purpose="tampered order"),
-        amount=Money(2000000, "INR"),  # 10x price increase!
+        intent=Intent(purpose="approved order"),
+        amount=binding.amount,
         authorization_mode=AuthorizationMode.SUPERVISED,
         version=1,
     )
 
-    with pytest.raises(ApprovalBindingMismatchError):
-        orchestrator.execute_approved_purchase(
-            approval_id="appr_01",
-            action=tampered_action,
-            tenant_id="tenant_01",
-            variant_id="var_01",
-            quantity=1,
-        )
-
-    # Attack: Attacker mutates action version to 2 while keeping old approval
-    tampered_version = ActionRequest(
-        action_id="act_approved_01",
-        tenant_id="tenant_01",
-        principal_id="user_01",
-        agent_id="agent_01",
-        domain="commerce",
-        action="purchase",
-        resource=ResourceRef(type="product", id="prod_01"),
-        requested_at=datetime.now(UTC),
-        intent=Intent(purpose="tampered version"),
-        amount=Money(200000, "INR"),
-        authorization_mode=AuthorizationMode.SUPERVISED,
-        version=2,  # Incremented version!
+    mutations = (
+        ("amount", replace(valid_action, amount=Money(2000000, "INR"))),
+        ("version", replace(valid_action, version=2)),
     )
+    for field, mutated in mutations:
+        with pytest.raises(ApprovalBindingMismatchError):
+            orchestrator.execute_approved_purchase(
+                approval_id="appr_01",
+                action=mutated,
+                tenant_id="tenant_01",
+                variant_id="var_01",
+                idempotency_key=f"approval-mutation-{field}",
+            )
+        assert approval_repo.get("tenant_01", "appr_01") == approved
+        assert payment_provider._attempts == {}
+        assert inventory_repo.get("tenant_01", "var_01") == inventory_before
 
-    with pytest.raises(ApprovalBindingMismatchError):
+    execution_key = "approval-valid-execution"
+    first = orchestrator.execute_approved_purchase(
+        approval_id="appr_01",
+        action=valid_action,
+        tenant_id="tenant_01",
+        variant_id="var_01",
+        idempotency_key=execution_key,
+    )
+    assert first.status is ActionStatus.COMPLETED
+    assert first.order is not None and first.payment is not None
+    assert first.approval is not None and first.approval.status is ApprovalStatus.CONSUMED
+    inventory_after = inventory_repo.get("tenant_01", "var_01")
+    assert inventory_after is not None
+    assert inventory_after.reserved == inventory_before.reserved + 1
+    assert inventory_after.effective_available == inventory_before.effective_available - 1
+
+    # A completed key is bound to its exact request before approval revalidation.
+    for _, mutated in mutations:
+        with pytest.raises(IdempotencyConflictError):
+            orchestrator.execute_approved_purchase(
+                approval_id="appr_01",
+                action=mutated,
+                tenant_id="tenant_01",
+                variant_id="var_01",
+                idempotency_key=execution_key,
+            )
+
+    # A new key cannot turn a consumed approval into a second financial action.
+    with pytest.raises(ApprovalAlreadyConsumedError):
         orchestrator.execute_approved_purchase(
             approval_id="appr_01",
-            action=tampered_version,
+            action=valid_action,
             tenant_id="tenant_01",
             variant_id="var_01",
-            quantity=1,
+            idempotency_key="approval-reuse-fresh-key",
         )
+
+    replay = orchestrator.execute_approved_purchase(
+        approval_id="appr_01",
+        action=valid_action,
+        tenant_id="tenant_01",
+        variant_id="var_01",
+        idempotency_key=execution_key,
+    )
+    assert replay.status is ActionStatus.COMPLETED
+    assert replay.order == first.order
+    assert replay.payment == first.payment
+    assert replay.approval == first.approval
+    assert len(payment_provider._attempts) == 1
+    assert order_repo.find_all_by_payment_attempt("tenant_01", first.payment.attempt_id) == [
+        first.order
+    ]
+    assert inventory_repo.get("tenant_01", "var_01") == inventory_after
+    assert approval_repo.get("tenant_01", "appr_01") == first.approval
 
 
 def test_adversarial_approval_state_machine_transition_tampering() -> None:
