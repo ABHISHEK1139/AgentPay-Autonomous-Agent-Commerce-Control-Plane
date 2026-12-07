@@ -443,6 +443,13 @@ gives the command, the summary counts as printed, and the date of the run on thi
 | 2026-12-06 | `uv run python scripts/test_api_live.py` | `27 passed, 0 failed`, exit 0; ephemeral local TCP server and mock payment provider. |
 | 2026-12-06 | `uv run python scripts/generate_sbom.py --verify` | CycloneDX 1.7 SBOM (`59 components`) and SLSA 1.2 provenance verified, exit 0. |
 | 2026-12-06 | `npm run build` in `apps/web` | TypeScript and Vite passed, 53 modules; Vite build phase 9.81s using the copied local esbuild executable. |
+| 2026-12-07 | `uv run ruff format --check .` | `461 files already formatted`, exit 0; Windows/Python 3.12.10, locked external UV environment. |
+| 2026-12-07 | `uv run ruff check .` | `All checks passed!`, exit 0, including configured security rules. |
+| 2026-12-07 | `uv run mypy` | `Success: no issues found in 442 source files`, exit 0. |
+| 2026-12-07 | `uv run pytest` | `2517 passed, 7 skipped in 442.28s`, exit 0; Windows/Python 3.12.10 with isolated PostgreSQL 17 enabled through both test URLs and `AGENTPAY_REQUIRE_POSTGRES_TESTS=1`. No warning or pytest-configuration overrides. Skips: 1 existing mock contract case and 6 opt-in live provider/model tests. |
+| 2026-12-07 | `uv sync --frozen`, Ruff format/lint, mypy, `uv run pytest` in a clean Linux container | Python 3.13.18 selected throughout with `UV_PYTHON=/usr/local/bin/python`; 461 formatted files, lint clean, 442 source files type-clean; `2478 passed, 46 skipped in 649.56s`, exit 0. No warning/configuration overrides. Skips: 39 PostgreSQL-dependent, 6 opt-in live, 1 existing mock contract case. |
+| 2026-12-07 | `uv sync --frozen`, Ruff format/lint, mypy, `uv run pytest` in a clean Linux container | Python 3.12.16 selected throughout with `UV_PYTHON=/usr/local/bin/python`; 461 formatted files, lint clean, 442 source files type-clean; `2478 passed, 46 skipped in 647.49s`, exit 0. No warning/configuration overrides. Skips: 39 PostgreSQL-dependent, 6 opt-in live, 1 existing mock contract case. |
+| 2026-12-07 | Quickstart PowerShell `Invoke-RestMethod` requests against a running local CLI HTTP server | Passed autonomous purchase, human approval/execution/replay, tenant pause with HTTP 503, resume and stable replay; seeded in-memory mock configuration and ephemeral loopback port, server stopped after verification. No provider calls. |
 
 ## Historical compensation/retry gate run — 2026-12-05
 

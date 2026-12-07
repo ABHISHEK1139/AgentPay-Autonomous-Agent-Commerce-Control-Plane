@@ -1,5 +1,120 @@
 # Current State
 
+## Jury portability and reviewer onboarding — 2026-12-07
+
+This follow-up starts from `85e25a98658014a065f9e30bd5cb51b6836792cf`. The existing
+annotated `v0.1.0` tag resolves to `3588f09aab5c23910a7218cee631ee755033a967`
+(2026-11-25); the exact jury-assessed commit and its eleven reported failure node IDs
+have not been established. The findings below do not retroactively identify that submission.
+
+### Final Windows verification
+
+`uv sync --frozen`, `uv run ruff format --check .`, `uv run ruff check .`, `uv run mypy`,
+and plain `uv run pytest` all passed on **Windows/Python 3.12.10**. The full test result is
+**2517 passed, 7 skipped in 442.28s (0:07:22)**, with **2524 collected**. Formatting covered
+**461 files** and strict mypy **442 source files**. Fourteen regression nodes were added;
+no existing assertion or strict warning filter was weakened.
+
+The test URLs target an isolated local PostgreSQL 17 database, with
+`AGENTPAY_REQUIRE_POSTGRES_TESTS=1`; all PostgreSQL-dependent tests ran. The seven skips are
+one existing mock-provider contract case and six opt-in live provider/model tests.
+No provider calls, hosted CI results, deployed recovery, or external assessment are established.
+After updating the recorded counts, the governance/blueprint documentation selection passed
+**24 tests in 0.66s**; `git diff --check` also passed.
+
+### Final Linux portability verification
+
+Clean Linux containers passed `uv sync --frozen`, the same Ruff format/lint and strict
+mypy gates, and plain `uv run pytest` on both interpreters:
+
+| Interpreter | Full default suite result |
+| --- | --- |
+| Python 3.12.16 | **2478 passed, 46 skipped in 647.49s (0:10:47)** |
+| Python 3.13.18 | **2478 passed, 46 skipped in 649.56s (0:10:49)** |
+
+Both collected **2524 tests**. No pytest-configuration or warning overrides were supplied;
+`filterwarnings = ["error"]` remains unchanged. `UV_PYTHON=/usr/local/bin/python`
+was set for both synchronization and every subsequent `uv run`, so the repository's
+`.python-version` could not silently change the interpreter.
+
+The containers had no PostgreSQL service or provider credentials. Each run's 46 skips comprise
+**39 PostgreSQL-dependent cases**, **6 opt-in live provider/model tests**, and **1 existing
+mock-provider contract case**. The PostgreSQL cases passed in the Windows run above;
+the Linux result establishes the default suite's portability without external services.
+The exported implementation tree was `e0bce52c4052816431f80f68c4e15ba332b697b0`;
+staged application/test code, root fixture, dependency files, currency fixture/metadata,
+checkout attributes and CI configuration were checked against that tree before publication.
+Subsequent changes only update documentation and recorded counts.
+
+### Running-server quickstart verification
+
+The documented PowerShell `Invoke-RestMethod` requests also passed against a separately
+started local CLI HTTP server on an ephemeral loopback port: health, autonomous purchase,
+high-value review, approval inspection/grant/execution, stable order/payment replay,
+tenant pause with HTTP 503 `EMERGENCY_PAUSE_ACTIVE`, resume and stable purchase replay.
+The server used seeded demo credentials, in-memory state and the mock provider; it was
+stopped after the check. This verifies the PowerShell HTTP examples beyond the in-process
+regressions and does not establish real-provider execution.
+
+### Reproduced defects
+
+- The currency fixture's recorded SHA-256 matched the Windows CRLF working copy, while
+  the committed XML uses LF. A new LF-checkout regression failed before correction with
+  expected hash `33139b438657d1cee116ba737807ea71d19d6de4b90f799a09c56f0cc6a1b0ff`
+  and actual hash `0a02b74bc807b11dccfb6402d9e9d39b3b0fd0d02d20306172c1b5c69d9cbe36`.
+  `.gitattributes` now fixes this XML to LF and metadata records the committed-byte digest;
+  the previous CRLF digest is retained as historical fixture metadata. XML content is unchanged
+  and raw-byte integrity validation is retained.
+- A Windows-created `git archive` initially exported the fixture with CRLF, so that archive
+  did **not** reproduce a fresh Linux checkout's currency defect. Comparing it with the
+  committed blob exposed the difference; `git -c core.autocrlf=false archive` exports the
+  actual committed LF bytes. Evidence from the first archive must be read with this limit.
+- The first container invocation created a Python 3.13 environment, but the later `uv run`
+  honored `.python-version` and switched to **Python 3.12.15**. Its strict default run produced
+  **1 failed, 2463 passed, 46 skipped in 387.67s**: the concurrent replay stress test expected
+  every active request to complete rather than permitting the documented in-progress result.
+  The replacement synchronizes one blocked provider submission, checks 19 in-progress responses,
+  then verifies all completed replays share order/payment identities and exactly one reservation.
+- With `UV_PYTHON=/usr/local/bin/python` held for the whole container, the baseline actually used
+  **Python 3.13.18**. It produced **42 failed, 2419 passed, 46 skipped, 4 errors in 353.82s**
+  plus teardown warnings. Unclosed SQLite connections surfaced as `ResourceWarning` and
+  `PytestUnraisableExceptionWarning` under the existing warnings-as-errors configuration.
+  This is a separate resource-lifecycle issue, not evidence of money-arithmetic failures at the
+  unrelated tests where garbage collection reported the leaks. CI now selects Python 3.12/3.13
+  through `UV_PYTHON` for both synchronization and execution.
+  The root autouse fixture now owns SQLAlchemy resources for each test: connections close before
+  pools and engines are disposed, old pools remain tracked after engine replacement, and the
+  event listener is removed on exit. Eight new regression nodes check pool variants, failure exits,
+  garbage collection, and engine reuse. The author's SQL-heavy selection passed **85 tests on
+  Windows/Python 3.12** and **84 passed, 1 skipped on Linux/Python 3.13.18** (PostgreSQL unavailable
+  in that container). No production code or warning filters changed.
+- The opt-in Razorpay harness still asserted `AUTHORIZED` for newly created unpaid orders.
+  Two offline regressions reproduced the stale assertions; they now require `CREATED`, matching
+  ADR-0023 and the existing adapter. The legacy E2E-named test/report explicitly records an
+  adapter order/status observation, a synthetic local webhook check, and unverified completion,
+  capture, delivered webhook, timeout recovery, and provider-side idempotency.
+- The quickstart's obsolete bearer credential, variant price, approval payload, and response
+  states are synchronized with the existing demo factory. Three new API/SDK regression nodes use
+  the seeded demo credentials directly, including approval execution and replay; the focused
+  quickstart selection passed **3 tests**. The README now links policy, execution, focused tests,
+  version context and evidence limits near the top.
+
+The corrected currency, concurrent replay, and live-harness selection passed **27 tests in 1.40s**
+on Windows/Python 3.12.10 and **27 tests in 2.18s** in an isolated Linux/Python 3.13.18 container.
+A fresh Windows checkout using `core.autocrlf=true` also retained LF XML bytes and matched the
+recorded digest. The README's policy/purchase/release-hardening command passed **41 tests in 3.53s**;
+the subsequent local Ruff format/lint and strict mypy gates passed (461/442 files).
+These are focused offline results, not full-suite or real-provider runs.
+Independent read-only review found no material defect or weakened assertion in the changed
+fixture, concurrency, live-harness, CI, SQL lifecycle, and onboarding paths. The first review
+passed **21 focused tests**; the SQL/API follow-up passed **52 tests in 4.46s** and **9 concurrency
+tests in 10.34s**, including all **7 generated checkout-exclusivity cases**. These selections
+overlap the suite and must not be added to its unique test count. All retained strict warnings.
+No provider request has been made in this follow-up. A completed real sandbox purchase through
+AgentPay remains unverified because provider credentials are not configured for this session.
+The [sandbox runbook](../operations/sandbox-runbook.md) separates a minimal credentialed
+adapter observation from the additional steps needed to establish control-plane settlement.
+
 ## Final ownership and recovery verification — 2026-12-06
 
 The final repository-wide Python run passed: **2503 passed, 7 skipped in 475.14s (0:07:55)**,

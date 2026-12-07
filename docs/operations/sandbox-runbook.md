@@ -2,7 +2,7 @@
 
 > **Document Status**: Operational Guide & Runbook (`ADR-0008`, Updated Milestone M2d)  
 > **Governing Specifications**: `AGENTS.md` (§39, §43, §151), `ADR-0008`  
-> **Last Updated**: 2026-11-25
+> **Last Updated**: 2026-12-07
 
 ---
 
@@ -33,6 +33,41 @@ AgentPay connects to payment gateway sandbox APIs (e.g. Razorpay Sandbox) to exe
      - `payment.failed`
      - `order.paid`
      - `refund.processed`
+
+---
+
+### Minimal credentialed provider observation
+
+For a provider-only check, no database, running AgentPay server, GPU, model key, or
+public webhook endpoint is required. Supply `RAZORPAY_KEY_ID` (a test-mode key),
+`RAZORPAY_KEY_SECRET`, and `RAZORPAY_WEBHOOK_SECRET` through your shell or secret manager,
+then run from the repository root:
+
+```bash
+uv sync --frozen
+AGENTPAY_RUN_LIVE=1 uv run pytest -rA apps/api/tests/live/test_razorpay_live.py
+```
+
+In PowerShell, set `$env:AGENTPAY_RUN_LIVE="1"` before the same `uv run pytest` command.
+Missing or placeholder credentials produce **skips**, which are not provider evidence.
+These tests create unpaid sandbox orders and query their status. A new order remains
+`CREATED`; creating it does not prove payment authorization or capture. The legacy
+`test_razorpay_live_e2e_flow` name identifies an **adapter observation**, not a completed
+control-plane purchase.
+
+A successful observation writes a redacted `docs/engineering/live-results/razorpay-<date>.json`.
+Its scope and unverified steps are explicit: the webhook payload is generated locally,
+the repeated status read does not inject a timeout, and no duplicate create is submitted.
+Do not cite that report as proof of a provider-delivered webhook, provider-side
+idempotency, captured payment, or end-to-end recovery. Record the source commit and
+command alongside a real report; do not replace missing provider evidence with mock output.
+
+For a completed control-plane demonstration, additionally seed an authorized agent,
+catalog and policy, submit through AgentPay, complete the provider's test checkout,
+and observe settlement through the signed provider webhook or authoritative polling.
+Retain the action, order, payment, provider and audit correlation IDs with secrets removed.
+The application order should become `CONFIRMED` only with the required payment evidence.
+No completed credentialed demonstration is established by this runbook itself.
 
 ---
 
@@ -153,9 +188,11 @@ Verify that AgentPay created a Razorpay order and recorded the internal mapping:
 - `provider_order_id`: `"order_..."`
 - `attempt_id`: Assigned internal UUID
 
-### Step 3: Trigger Webhook Delivery (Simulation or Dashboard)
+### Step 3: Observe Provider Delivery or Run a Separate Simulation
 
-Simulate a signed Razorpay `payment.captured` webhook payload:
+For real-provider evidence, complete the provider's test checkout and observe its signed
+webhook delivery. A locally signed `payment.captured` fixture can exercise the handler,
+but must be labelled a simulation:
 
 ```powershell
 # Compute HMAC-SHA256 signature over raw JSON bytes (including created_at within 86400s past / 300s future)
@@ -166,7 +203,8 @@ Verify that AgentPay:
 1. Validates the signature using `hmac.compare_digest` and verifies signed `created_at` freshness.
 2. Resolves the transaction exclusively through `provider_mappings` (`F-03`).
 3. Derives replay identity `event:entity_id:created_at` and records the event in `provider_webhook_events` (`0008_webhook_replay_identity`) to prevent replay.
-4. Transitions order status to `COMPLETED` and decrements physical inventory.
+4. Settles the action to `COMPLETED` and the order to `CONFIRMED` only after validating
+   the payment evidence and its exact amount, currency, tenant and transaction identity.
 
 ---
 

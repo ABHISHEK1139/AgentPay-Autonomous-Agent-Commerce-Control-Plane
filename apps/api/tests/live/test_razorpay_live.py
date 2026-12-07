@@ -26,7 +26,9 @@ def test_razorpay_sandbox_live_api_order_and_query() -> None:
     2. Real authoritative order fetch and status reconciliation
     3. Proper integer minor unit amount (149900 INR)
     4. Receipt length bounded to <= 40 chars
-    5. Real HMAC-SHA256 signature verification over webhook payload
+    5. Local HMAC-SHA256 verification over a synthetic webhook payload
+
+    This creates an unpaid provider order. It does not authorize or capture a payment.
     """
     key_id, key_sec, _ = require_razorpay_live_env()
 
@@ -40,16 +42,16 @@ def test_razorpay_sandbox_live_api_order_and_query() -> None:
     )
     assert attempt.provider_payment_id is not None
     assert attempt.provider_payment_id.startswith("order_")
-    assert attempt.status == PaymentStatus.AUTHORIZED
+    assert attempt.status == PaymentStatus.CREATED
     assert attempt.amount == amount
 
     # Query authoritative status from external sandbox
     queried = provider.get_payment("tenant_live_sandbox", attempt.provider_payment_id)
     assert queried.provider_payment_id == attempt.provider_payment_id
     assert queried.amount == amount
-    assert queried.status == PaymentStatus.AUTHORIZED
+    assert queried.status == PaymentStatus.CREATED
 
-    # Verify HMAC signature calculation on mock webhook payload using secret
+    # Check the local verifier with a synthetic payload; no provider webhook is delivered.
     test_payload = b'{"entity":"event","event":"order.paid"}'
     test_sig = hmac.new(key_sec.encode("utf-8"), test_payload, hashlib.sha256).hexdigest()
     assert (
@@ -63,20 +65,31 @@ def test_razorpay_sandbox_live_api_order_and_query() -> None:
 
 
 def test_razorpay_live_e2e_flow() -> None:
-    """End-to-end live validation of Razorpay test mode (Req 23.1, 23.2, 23.3, 23.4, 23.6).
+    """Observe sandbox order submission and queries (legacy test name retained).
 
     Verifies:
     - Step 1: Order creation with rzp_test_ keys, returning provider order ID.
-    - Step 2: Payment status query via provider status API before order confirmation.
-    - Step 3: Webhook HMAC-SHA256 signature verification over raw payload bytes.
-    - Step 4: Client timeout simulation; verifies querying provider state without creating duplicate order.
+    - Step 2: Query the unpaid order; do not infer payment authorization or capture.
+    - Step 3: Local signature verification using a synthetic webhook payload.
+    - Step 4: Repeat the status query without issuing another create request.
     - Step 5: Recording live results to docs/engineering/live-results/razorpay-<date>.json with redaction.
+
+    This is an adapter observation, not a completed control-plane purchase. It does not
+    exercise a provider-delivered webhook, an actual timeout, or payment completion.
     """
     key_id, key_secret, webhook_secret = require_razorpay_live_env()
 
     results: dict[str, Any] = {
         "provider": "razorpay",
         "mode": "test_sandbox",
+        "scope": "adapter_order_submission_and_status_queries",
+        "not_verified": [
+            "control_plane_purchase_completion",
+            "payment_authorization_or_capture",
+            "provider_delivered_webhook",
+            "timeout_recovery",
+            "provider_side_idempotency",
+        ],
         "steps": {},
     }
 
@@ -101,6 +114,7 @@ def test_razorpay_live_e2e_flow() -> None:
     )
     assert attempt.provider_payment_id is not None
     assert attempt.provider_payment_id.startswith("order_")
+    assert attempt.status == PaymentStatus.CREATED
     order_id = attempt.provider_payment_id
     results["order_id"] = order_id
     results["steps"]["create_order"] = {
@@ -109,16 +123,16 @@ def test_razorpay_live_e2e_flow() -> None:
         "payment_status": attempt.status.value,
     }
 
-    # Step 2: Confirm via Provider Status API (Req 23.2)
+    # Step 2: Observe the unpaid order through the provider status API.
     queried = provider.get_payment(tenant_id, order_id)
     assert queried.provider_payment_id == order_id
-    assert queried.status == PaymentStatus.AUTHORIZED
+    assert queried.status == PaymentStatus.CREATED
     results["steps"]["status_confirmation"] = {
         "status": "PASS",
         "queried_status": queried.status.value,
     }
 
-    # Step 3: Webhook Delivery and Signature Verification (Req 23.3)
+    # Step 3: Local signature check only; this payload was not sent by the provider.
     webhook_payload = json.dumps(
         {
             "entity": "event",
@@ -145,21 +159,21 @@ def test_razorpay_live_e2e_flow() -> None:
         secret=webhook_secret,
     )
     assert verified is True
-    results["steps"]["webhook_verification"] = {
+    results["steps"]["local_webhook_check"] = {
         "status": "PASS",
+        "payload_origin": "synthetic_local_fixture",
         "signature_verified": True,
     }
 
-    # Step 4: Simulate Client Timeout and Confirm No Duplicate Order (Req 23.4, §43)
-    # When timeout occurs or retry is considered, system must query provider rather than create a second order.
+    # Step 4: Repeat a read. No timeout or duplicate create request is injected here.
     reconciled = provider.get_payment(tenant_id, order_id)
     assert reconciled.provider_payment_id == order_id
     assert reconciled.amount == amount
-    # Verify no second order is created: order_id remains unchanged
-    results["steps"]["timeout_reconciliation_no_duplicate"] = {
+    assert reconciled.status == PaymentStatus.CREATED
+    results["steps"]["repeat_status_query"] = {
         "status": "PASS",
         "queried_order_id": reconciled.provider_payment_id,
-        "duplicate_prevented": True,
+        "queried_status": reconciled.status.value,
     }
 
     # Step 5: Write Live Results (Req 23.6, 28.1)

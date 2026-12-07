@@ -12,12 +12,18 @@ Verifies:
 
 from __future__ import annotations
 
+import gc
+import sqlite3
+import weakref
+from contextlib import nullcontext
 from dataclasses import replace
 from datetime import UTC, datetime, timedelta
 
 import pytest
-from sqlalchemy import create_engine
+from conftest import _sqlalchemy_test_resources
+from sqlalchemy import create_engine, event
 from sqlalchemy.orm import Session, sessionmaker
+from sqlalchemy.pool import Pool, QueuePool, SingletonThreadPool, StaticPool
 
 from agentpay.domain.approval import (
     Approval,
@@ -98,6 +104,88 @@ def session_factory() -> sessionmaker[Session]:
     Base.metadata.create_all(bind=engine)
     factory = sessionmaker(bind=engine, autoflush=False, expire_on_commit=False)
     return factory
+
+
+@pytest.mark.parametrize("pool_class", [SingletonThreadPool, StaticPool, QueuePool])
+@pytest.mark.parametrize("fail", [False, True], ids=["success", "failure"])
+def test_sqlalchemy_test_resources_close_connections_and_pools(
+    pool_class: type[Pool], fail: bool
+) -> None:
+    """Checked-in and checked-out SQLite resources close on either exit path."""
+    with (
+        pytest.raises(RuntimeError, match="test body failed") if fail else nullcontext(),
+        _sqlalchemy_test_resources(),
+    ):
+        engine = create_engine("sqlite:///:memory:", poolclass=pool_class)
+        checked_out = engine.connect()
+        checked_out_raw = checked_out.connection.driver_connection
+        assert isinstance(checked_out_raw, sqlite3.Connection)
+        with engine.connect() as returned:
+            returned_raw = returned.connection.driver_connection
+            assert isinstance(returned_raw, sqlite3.Connection)
+            assert returned.exec_driver_sql("SELECT 1").scalar_one() == 1
+        assert checked_out.exec_driver_sql("SELECT 2").scalar_one() == 2
+        if fail:
+            raise RuntimeError("test body failed")
+
+    assert checked_out.closed
+    for raw in (returned_raw, checked_out_raw):
+        with pytest.raises(sqlite3.ProgrammingError, match="closed database"):
+            raw.execute("SELECT 1")
+    gc.collect()
+
+
+def test_sqlalchemy_test_resources_retain_abandoned_engine_and_connection() -> None:
+    """Cyclic GC during a test cannot destroy its engine or checked-out connection."""
+    with _sqlalchemy_test_resources():
+        engine = create_engine("sqlite:///:memory:")
+        connection = engine.connect()
+        raw = connection.connection.driver_connection
+        assert isinstance(raw, sqlite3.Connection)
+        engine_ref = weakref.ref(engine)
+        connection_ref = weakref.ref(connection)
+        del connection, engine
+        gc.collect()
+        assert engine_ref() is not None
+        retained_connection = connection_ref()
+        assert retained_connection is not None
+        assert raw.execute("SELECT 1").fetchone() == (1,)
+
+    assert retained_connection.closed
+    with pytest.raises(sqlite3.ProgrammingError, match="closed database"):
+        raw.execute("SELECT 1")
+
+
+def test_sqlalchemy_test_resources_close_replaced_pools_and_allow_engine_reuse() -> None:
+    """Engine replacement preserves live connections and cleans both generations."""
+    engine = create_engine("sqlite:///:memory:", poolclass=QueuePool)
+    disposed: list[object] = []
+    record_disposal = disposed.append
+    event.listen(engine, "engine_disposed", record_disposal)
+    with _sqlalchemy_test_resources():
+        old_connection = engine.connect()
+        old_raw = old_connection.connection.driver_connection
+        assert isinstance(old_raw, sqlite3.Connection)
+        engine.dispose()
+        new_connection = engine.connect()
+        new_raw = new_connection.connection.driver_connection
+        assert isinstance(new_raw, sqlite3.Connection)
+        assert old_connection.exec_driver_sql("SELECT 1").scalar_one() == 1
+        assert new_connection.exec_driver_sql("SELECT 2").scalar_one() == 2
+
+    assert old_connection.closed
+    assert new_connection.closed
+    assert len(disposed) == 2
+    for raw in (old_raw, new_raw):
+        with pytest.raises(sqlite3.ProgrammingError, match="closed database"):
+            raw.execute("SELECT 1")
+
+    # A later scope must not register callbacks with a previous, already-closed stack.
+    with engine.connect() as later:
+        assert later.exec_driver_sql("SELECT 3").scalar_one() == 3
+    assert len(disposed) == 2
+    engine.dispose()
+    event.remove(engine, "engine_disposed", record_disposal)
 
 
 # ============================================================================

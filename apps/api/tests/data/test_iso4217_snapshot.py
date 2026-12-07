@@ -70,6 +70,18 @@ def test_get_iso4217_snapshot_is_cached() -> None:
     assert first is second
 
 
+def test_load_iso4217_snapshot_from_lf_checkout(tmp_path: Path) -> None:
+    """The committed LF bytes must match the digest on every checkout platform."""
+    fixture_dir = Path(__file__).resolve().parents[4] / "tests" / "fixtures" / "iso4217"
+    raw_xml = (fixture_dir / "list-one.xml").read_bytes()
+    (tmp_path / "list-one.xml").write_bytes(raw_xml.replace(b"\r\n", b"\n"))
+    (tmp_path / "metadata.json").write_bytes((fixture_dir / "metadata.json").read_bytes())
+
+    snapshot = load_iso4217_snapshot(tmp_path)
+    assert snapshot.get_exponent("JPY") == 0
+    assert snapshot.get_exponent("KWD") == 3
+
+
 def test_load_iso4217_snapshot_missing_files(tmp_path: Path) -> None:
     with pytest.raises(FileNotFoundError, match="ISO 4217 XML snapshot not found"):
         load_iso4217_snapshot(tmp_path)

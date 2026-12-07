@@ -19,7 +19,7 @@ A full vertical slice is **implemented and verified** (independently re-run, not
 This section is the map of what actually exists:
 
 - **Gates, all green:** `ruff format --check` (461 files), `ruff check` (clean), `mypy --strict`
-  (442 files, clean), `pytest` (**2503 passed, 0 failed, 7 skipped**: 1 existing mock contract case
+  (442 files, clean), `pytest` (**2517 passed, 0 failed, 7 skipped**: 1 existing mock contract case
   and 6 opt-in live provider/model tests; local PostgreSQL tests enabled). Tool versions are locked:
   ruff 0.16.10, mypy 2.4.0, pytest 9.1.1, hypothesis 6.168.5.
 - **Auxiliary suites, all green:** 34 node web tests (`node --test tests/web.test.mjs`, including §121

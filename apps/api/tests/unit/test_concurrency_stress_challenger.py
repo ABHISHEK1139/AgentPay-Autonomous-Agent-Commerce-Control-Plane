@@ -14,9 +14,11 @@ import time
 from datetime import UTC, datetime
 from typing import Any
 
+import pytest
 from test_purchase_flow import setup_orchestrator
 
 from agentpay.application.services.approval_service import ApprovalService
+from agentpay.application.use_cases.purchase_flow import PurchaseExecutionResult
 from agentpay.domain.action_request import (
     ActionRequest,
     ActionStatus,
@@ -34,9 +36,11 @@ from agentpay.domain.commerce import (
 )
 from agentpay.domain.errors import (
     IdempotencyConflictError,
+    IdempotencyInProgressError,
 )
 from agentpay.domain.identity import UserRole
 from agentpay.domain.money import Money
+from agentpay.domain.payments import PaymentAttempt
 from agentpay.domain.policy import PolicyDecision
 
 
@@ -370,9 +374,25 @@ def test_vector_10_approval_consumption_toctou_race_with_db_latency() -> None:
 # ===========================================================================
 # Vector 2: Rapid Concurrent Idempotency Replay & Mutated Payloads
 # ===========================================================================
-def test_vector_02_rapid_concurrent_identical_replay() -> None:
-    """Stress-test: 20 concurrent threads simultaneously send the IDENTICAL idempotency key."""
-    orch, _, _, _, _, _, _, _, payment_provider, _, _ = setup_orchestrator()
+def test_vector_02_rapid_concurrent_identical_replay(monkeypatch: pytest.MonkeyPatch) -> None:
+    """One owner dispatches; 19 retries report in-progress, then all 20 replay its result."""
+    orch, _, _, _, _, _, _, inv_repo, payment_provider, _, _ = setup_orchestrator()
+    original_inventory = inv_repo.get("tenant_01", "var_01")
+    assert original_inventory is not None
+    provider_entered = threading.Event()
+    release_provider = threading.Event()
+    provider_calls: list[str] = []
+    original_create = payment_provider.create_payment
+
+    def blocked_create(
+        tenant_id: str, intent_id: str, amount: Money, idempotency_key: str
+    ) -> PaymentAttempt:
+        provider_calls.append(idempotency_key)
+        provider_entered.set()
+        assert release_provider.wait(timeout=15), "Owner was not released by the test"
+        return original_create(tenant_id, intent_id, amount, idempotency_key)
+
+    monkeypatch.setattr(payment_provider, "create_payment", blocked_create)
 
     action = ActionRequest(
         action_id="act_v02_rapid_replay",
@@ -390,26 +410,58 @@ def test_vector_02_rapid_concurrent_identical_replay() -> None:
     num_threads = 20
     barrier = threading.Barrier(num_threads)
 
-    def racer(idx: int) -> tuple[int, ActionStatus]:
-        barrier.wait()
-        res = orch.execute_purchase(
+    def racer(idx: int) -> tuple[int, PurchaseExecutionResult | None]:
+        barrier.wait(timeout=15)
+        try:
+            res = orch.execute_purchase(
+                action=action,
+                tenant_id="tenant_01",
+                variant_id="var_01",
+                idempotency_key="key_burst_identical_01",
+            )
+        except IdempotencyInProgressError:
+            return idx, None
+        return idx, res
+
+    with concurrent.futures.ThreadPoolExecutor(max_workers=num_threads) as executor:
+        futures = [executor.submit(racer, i) for i in range(num_threads)]
+        try:
+            assert provider_entered.wait(timeout=15)
+            finished = concurrent.futures.as_completed(futures, timeout=15)
+            active_retries = [next(finished).result() for _ in range(num_threads - 1)]
+            assert all(result is None for _idx, result in active_retries)
+        finally:
+            release_provider.set()
+        results = [future.result(timeout=15) for future in futures]
+
+    completed = [result for _idx, result in results if result is not None]
+    assert len(completed) == 1
+    winner = completed[0]
+    assert winner.status == ActionStatus.COMPLETED
+    assert winner.order is not None
+    assert winner.payment is not None
+
+    # Once the owner finishes, every caller obtains the same completed identities.
+    for _ in range(num_threads):
+        replay = orch.execute_purchase(
             action=action,
             tenant_id="tenant_01",
             variant_id="var_01",
             idempotency_key="key_burst_identical_01",
         )
-        return idx, res.status
+        assert replay.status == ActionStatus.COMPLETED
+        assert replay.order is not None
+        assert replay.payment is not None
+        assert replay.order.order_id == winner.order.order_id
+        assert replay.payment.attempt_id == winner.payment.attempt_id
 
-    with concurrent.futures.ThreadPoolExecutor(max_workers=num_threads) as executor:
-        futures = [executor.submit(racer, i) for i in range(num_threads)]
-        results = [f.result() for f in concurrent.futures.as_completed(futures)]
-
-    # All calls should complete cleanly
-    for _idx, status in results:
-        assert status == ActionStatus.COMPLETED
-
-    # Payment provider attempts MUST be exactly 1 due to idempotency
+    assert provider_calls == ["key_burst_identical_01"]
     assert len(payment_provider._attempts) == 1
+    final_inventory = inv_repo.get("tenant_01", "var_01")
+    assert final_inventory is not None
+    assert final_inventory.available == original_inventory.available
+    assert final_inventory.reserved == original_inventory.reserved + 1
+    assert final_inventory.effective_available == original_inventory.effective_available - 1
 
 
 def test_vector_02_concurrent_mutated_payload_race() -> None:

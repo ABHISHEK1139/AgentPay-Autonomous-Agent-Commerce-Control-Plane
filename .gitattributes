@@ -1,0 +1,2 @@
+# Keep the integrity-checked currency fixture identical on every checkout platform.
+/tests/fixtures/iso4217/list-one.xml text eol=lf

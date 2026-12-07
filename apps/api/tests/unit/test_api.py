@@ -10,6 +10,160 @@ import pytest
 from test_purchase_flow import setup_orchestrator
 
 from agentpay.api.app import AgentPayApiApp, ApiTestClient
+from agentpay.api.factory import create_app
+from agentpay.config.config import AppConfig
+
+
+def test_quickstart_seeded_autonomous_purchase_via_http() -> None:
+    """The documented HTTP purchase works with the factory's public demo API key."""
+    app = create_app(config=AppConfig())
+    headers = {
+        "X-API-Key": "apk_test_agent_key_tenant_01",
+        "X-Tenant-ID": "tenant_01",
+        "Content-Type": "application/json",
+    }
+    status, catalog = app.handle_request("GET", "/agent/catalog", headers)
+    assert status == 200
+    product = next(p for p in catalog["products"] if p["product_id"] == "prod_01")
+    assert product["name"] == "Pro Laptop"
+    variant = product["variants"][0]
+    assert variant["variant_id"] == "var_01"
+    assert variant["price_minor"] == 129900
+    assert variant["currency"] == "INR"
+
+    status, body = app.handle_request(
+        "POST",
+        "/api/v1/actions",
+        headers,
+        {
+            "action_id": "act_demo_01",
+            "principal_id": "user_01",
+            "agent_id": "agent_01",
+            "resource_id": "prod_01",
+            "variant_id": "var_01",
+            "amount_minor": 129900,
+            "currency": "INR",
+            "intent_purpose": "Hardware upgrade for CI agent",
+        },
+    )
+
+    assert status == 200
+    assert body["action_id"] == "act_demo_01"
+    assert body["status"] == "COMPLETED"
+    assert body["decision"] == "ALLOW"
+    assert body["order_id"] is not None
+    assert body["payment_id"] is not None
+    assert body["approval_id"] is None
+
+
+def test_quickstart_seeded_autonomous_purchase_via_sdk() -> None:
+    """The SDK sends the documented seeded API key and tenant header."""
+    from agentpay_sdk import AgentPay
+
+    client = AgentPay(
+        app=create_app(config=AppConfig()),
+        tenant_id="tenant_01",
+        api_key="apk_test_agent_key_tenant_01",
+    )
+    assert {p["product_id"] for p in client.catalog.list_products()["products"]} == {
+        "prod_01",
+        "prod_02",
+    }
+
+    body = client.actions.request_purchase(
+        principal_id="user_01",
+        agent_id="agent_01",
+        product_id="prod_01",
+        variant_id="var_01",
+        amount_minor=129900,
+        currency="INR",
+        intent_purpose="Autonomous hardware requisition",
+    )
+
+    assert body["status"] == "COMPLETED"
+    assert body["decision"] == "ALLOW"
+    assert body["order_id"] is not None
+    assert body["payment_id"] is not None
+    assert body["action_id"].startswith("act_")
+
+
+def test_quickstart_seeded_human_approval_flow() -> None:
+    """The seeded high-value variant requires a real admin credential before execution."""
+    app = create_app(config=AppConfig())
+    agent_headers = {
+        "X-API-Key": "apk_test_agent_key_tenant_01",
+        "X-Tenant-ID": "tenant_01",
+        "Content-Type": "application/json",
+    }
+    admin_headers = {
+        "Authorization": "Bearer test_bearer_admin_token",
+        "X-Tenant-ID": "tenant_01",
+        "Content-Type": "application/json",
+    }
+    status, body = app.handle_request(
+        "POST",
+        "/api/v1/actions",
+        agent_headers,
+        {
+            "action_id": "act_demo_high_value",
+            "principal_id": "user_01",
+            "agent_id": "agent_01",
+            "resource_id": "prod_02",
+            "variant_id": "var_02",
+            "amount_minor": 500000,
+            "currency": "INR",
+            "intent_purpose": "High-value workstation purchase",
+        },
+    )
+    assert status == 200
+    assert body["action_id"] == "act_demo_high_value"
+    assert body["status"] == "AWAITING_APPROVAL"
+    assert body["decision"] == "REVIEW"
+    assert body["order_id"] is None
+    assert body["payment_id"] is None
+    assert body["rejection_reason"] is None
+    approval_id = body["approval_id"]
+    assert isinstance(approval_id, str)
+    approval_url = f"/api/v1/approvals/{approval_id}"
+
+    status, detail = app.handle_request("GET", approval_url, admin_headers)
+    assert status == 200
+    assert detail["status"] == "PENDING"
+    assert detail["resource_id"] == "prod_02"
+    assert detail["amount_minor"] == 500000
+    assert detail["currency"] == "INR"
+    assert detail["principal_id"] == "user_01"
+    assert detail["agent_id"] == "agent_01"
+
+    status, granted = app.handle_request(
+        "POST",
+        f"{approval_url}/approve",
+        admin_headers,
+        {
+            "approver_id": "usr_admin_01",
+            "reason": "Approved high-priority hardware requisition",
+        },
+    )
+    assert status == 200
+    assert granted["status"] == "APPROVED"
+    assert granted["approver_id"] == "usr_admin_01"
+
+    execution = {"variant_id": "var_02", "idempotency_key": "idem_exec_01"}
+    status, executed = app.handle_request(
+        "POST", f"{approval_url}/execute", agent_headers, execution
+    )
+    assert status == 200
+    assert executed["status"] == "COMPLETED"
+    assert executed["decision"] == "ALLOW"
+    assert executed["order_id"] is not None
+    assert executed["payment_id"] is not None
+
+    status, replayed = app.handle_request(
+        "POST", f"{approval_url}/execute", agent_headers, execution
+    )
+    assert status == 200
+    assert replayed["order_id"] == executed["order_id"]
+    assert replayed["payment_id"] == executed["payment_id"]
 
 
 def test_api_health_and_openapi() -> None:

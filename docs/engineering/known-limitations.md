@@ -77,6 +77,10 @@ Things a future engineer will otherwise discover the hard way.
   contracts, authoritative status queries, SAGA inventory rollback, raw-byte HMAC-SHA256 webhook
   verification, and durable webhook deduplication. Live-money credentials and production autonomous
   payments remain disabled by default (`§151`, `ESC-03`).
+  The opt-in Razorpay harness observes unpaid provider orders in `CREATED` and runs a synthetic
+  local webhook check. It does not prove capture, provider-delivered webhooks, timeout recovery,
+  provider-side idempotency, or a completed purchase through AgentPay. The December 7 follow-up
+  made no provider requests; that credentialed end-to-end demonstration remains unverified.
 - **Protocol Adapter Boundaries (`ESC-05`, `ESC-06`, `BUG-06 Option A`)**: ACP (`2026-04-17`), AP2 (`v0.2` `Ap2MandateVerifier` using `PyJWT[crypto]` `ES256`/`ES384` against per-tenant `AGENTPAY_AP2_TRUST_ANCHORS`, rejecting `verify_signature=False` and body `public_key`),
   and x402 (`v2`) are `adapter prototype` implementations; UAP is an `experimental internal format`
   (`ESC-06`). Unmapped on-chain x402 assets fail closed with HTTP 422 `UNSUPPORTED_PAYMENT_ASSET`

@@ -13,7 +13,7 @@
   <a href="https://www.python.org/"><img src="https://img.shields.io/badge/python-3.12%2B-blue.svg" alt="Python 3.12+"></a>
   <a href="https://mypy-lang.org/"><img src="https://img.shields.io/badge/mypy-strict-brightgreen.svg" alt="Mypy Strict"></a>
   <a href="https://github.com/astral-sh/ruff"><img src="https://img.shields.io/badge/code_style-ruff-black.svg" alt="Ruff"></a>
-  <a href="apps/api/tests/"><img src="https://img.shields.io/badge/pytest-2503_passed%20%7C%207_skipped-brightgreen.svg" alt="Pytest 2503 passed, 7 skipped"></a>
+  <a href="apps/api/tests/"><img src="https://img.shields.io/badge/pytest-2517_passed%20%7C%207_skipped-brightgreen.svg" alt="Pytest 2517 passed, 7 skipped"></a>
   <a href="tests/adversarial/"><img src="https://img.shields.io/badge/adversarial_harnesses-17%2F17_passed-brightgreen.svg" alt="17/17 Adversarial Suites Passed"></a>
   <a href="tests/adversarial/stress_test_protocols.py"><img src="https://img.shields.io/badge/protocol_probes-70%2F70_passed-brightgreen.svg" alt="70/70 Protocol Probes"></a>
   <a href="scripts/test_api_live.py"><img src="https://img.shields.io/badge/live_socket_tests-27%2F27_passed-brightgreen.svg" alt="27 Live Socket Tests"></a>
@@ -29,6 +29,38 @@
 > AgentPay positions AI models **strictly below the authorization boundary**. AI agents propose actions through a canonical `ActionRequest`; deterministic authorization controls their spending and execution. Transactions undergo deterministic policy evaluation, and actions requiring human review additionally use exact nine-field server-side approval binding and atomic single-use consumption. Payment orchestration uses explicit compensation, integer-only ISO 4217 minor units, and tamper-evident SHA-256 audit chaining.
 > 
 > **Operational Status (§151)**: AgentPay ships with sandbox, test-mode, and mock payment adapters. Autonomous live-money execution is disabled by default. The verification in this change uses synthetic data and simulated provider responses; it does not establish deployed operation or live-provider behavior. Card numbers and CVVs are outside the intended storage scope.
+
+## Start here: review the payment decision in five minutes
+
+1. Read [`SpendingPolicyEngine.evaluate`](apps/api/src/agentpay/domain/policy.py#L131):
+   deterministic transaction/daily limits return `ALLOW`, `DENY`, or `REVIEW`.
+   [`combine_with_advisory`](apps/api/src/agentpay/domain/policy.py#L189) lets model advice
+   tighten that result; it cannot relax a denial or required review.
+2. Follow [`PurchaseOrchestrator`](apps/api/src/agentpay/application/use_cases/purchase_flow.py):
+   search for `combined_result.decision` to find the denial and approval branches before
+   payment submission. Identity, permissions, evidence, stock, execution ownership, and
+   exact approval binding also gate execution.
+3. Run the focused examples below. They cover policy limits, an allowed purchase, human
+   approval, denial, and replay safety with simulated providers. No API key, GPU, Docker,
+   database service, or warning override is required.
+
+```bash
+uv sync --frozen
+uv run pytest apps/api/tests/unit/test_policy.py apps/api/tests/unit/test_purchase_flow.py apps/api/tests/unit/test_release_hardening_e2e.py
+```
+
+For the complete default suite, run `uv run pytest`; PostgreSQL and live-provider tests
+are opt-in and report skips without their prerequisites. Use the
+[demo quickstart](docs/onboarding/quickstart.md) to inspect HTTP requests and the
+[sandbox runbook](docs/operations/sandbox-runbook.md) for credentialed provider observations.
+A real sandbox purchase completed through AgentPay remains **unverified**; the adapter
+observation and synthetic webhook check do not establish captured funds or delivered webhooks.
+
+**Revision context:** the existing `v0.1.0` tag points to
+`3588f09`; the jury-assessed commit has not been established. Later ownership/recovery fixes
+were published as `c0197bc`, followed by README diagram fixes in `85e25a9`.
+See the dated [verification record](docs/engineering/current-state.md) for environment,
+commands, skips, and evidence limits; historical counts do not identify the assessed submission.
 
 ### Checkout reliability and recovery
 
@@ -409,12 +441,17 @@ AgentPay enforces zero-trust engineering standards. Quality and safety claims ar
 
 ### Verification Gates Overview
 
+Results are local, dated evidence; see the [verification record](docs/engineering/current-state.md)
+for environments and commands. Auxiliary web, socket, adversarial, and supply-chain results
+below are from December 6, 2026. They do not establish hosted CI or real-provider execution.
+
 | Verification Gate | Target Scope | Metric / Result | Command |
 |---|---|---|---|
 | **Ruff Code Formatting** | 461 Python files | `clean` (0 formatting diffs) | `uv run ruff format --check .` |
 | **Ruff Linter & Bandit (`S`)** | Configured Python scope | `clean` (0 lint / Bandit `S` violations) | `uv run ruff check .` / `uv run ruff check --select S .` |
 | **Mypy Static Analysis** | 442 source files | `clean` (`--strict`, 0 type errors) | `uv run mypy` |
-| **Pytest Full Suite** | Unit, property, contract, data, integration; local PostgreSQL enabled | **2503 passed, 0 failed, 7 skipped** (1 existing mock contract case, 6 opt-in live tests) | `uv run pytest` |
+| **Pytest Full Suite** | Windows/Python 3.12.10; unit, property, contract, data, integration; local PostgreSQL enabled | **2517 passed, 0 failed, 7 skipped** (1 existing mock contract case, 6 opt-in live tests) | `uv run pytest` |
+| **Default Suite Portability** | Clean Linux/Python 3.12.16 and 3.13.18; no PostgreSQL service or provider credentials | **2478 passed, 0 failed, 46 skipped** on each (39 PostgreSQL, 6 opt-in live, 1 existing mock contract case); strict warnings retained | `uv run pytest` |
 | **Hypothesis Checkout Exclusivity** | Property 18, SQL repositories sharing one Engine | **7 generated cases passed**; all assertions preserved | `uv run pytest --hypothesis-show-statistics apps/api/tests/unit/properties/test_property_18_checkout_exclusivity.py` |
 | **Live TCP Socket Suite** | Real socket HTTP E2E | **27 passed, 0 failed** | `uv run python scripts/test_api_live.py` |
 | **Protocol Probes Harness** | ACP, AP2, UAP, x402 fuzzing | **70 passed, 0 failed** | `uv run python tests/adversarial/stress_test_protocols.py` |

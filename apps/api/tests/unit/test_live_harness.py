@@ -9,6 +9,8 @@ from typing import Any
 import pytest
 
 import live.conftest as live_conftest
+import live.test_razorpay_live as razorpay_live
+from agentpay.adapters.razorpay_sandbox_provider import RazorpaySandboxProvider
 from live.results_writer import OBSERVATION_STATEMENT, write_live_results
 
 
@@ -35,6 +37,60 @@ def test_check_agentpay_run_live_skips_when_unset(monkeypatch: pytest.MonkeyPatc
     monkeypatch.setenv("AGENTPAY_RUN_LIVE", "1")
     # Does not raise when set to 1
     check_fn()
+
+
+@pytest.mark.parametrize(
+    "scenario",
+    ["test_razorpay_sandbox_live_api_order_and_query", "test_razorpay_live_e2e_flow"],
+)
+def test_razorpay_live_scenarios_accept_unpaid_created_orders(
+    scenario: str, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    """Exercise the opt-in harness offline so skipped cases cannot invent authorization."""
+    monkeypatch.setattr(
+        razorpay_live,
+        "require_razorpay_live_env",
+        lambda: ("rzp_test_harness", "synthetic_key_secret", "synthetic_webhook_secret"),
+    )
+    requests: list[tuple[str, str]] = []
+    order: dict[str, Any] = {}
+
+    def request(
+        self: RazorpaySandboxProvider,
+        method: str,
+        path: str,
+        payload: dict[str, Any] | None = None,
+    ) -> tuple[int, dict[str, Any]]:
+        requests.append((method, path))
+        if method == "POST":
+            assert path == "/orders"
+            assert payload is not None
+            assert len(payload["receipt"]) <= 40
+            order.update(payload, id="order_offline_harness", status="created")
+        else:
+            assert method == "GET"
+            assert path == "/orders/order_offline_harness"
+        return 200, dict(order)
+
+    monkeypatch.setattr(RazorpaySandboxProvider, "_request", request)
+
+    def write_temporary_results(suite: str, results: dict[str, Any]) -> Path:
+        return write_live_results(suite, results, results_dir=tmp_path)
+
+    monkeypatch.setattr(razorpay_live, "write_live_results", write_temporary_results)
+    getattr(razorpay_live, scenario)()
+    assert requests.count(("POST", "/orders")) == 1
+    assert len(requests) >= 2
+    if scenario == "test_razorpay_live_e2e_flow":
+        report_path = next(tmp_path.glob("razorpay-*.json"))
+        report = json.loads(report_path.read_text(encoding="utf-8"))["results"]
+        assert report["scope"] == "adapter_order_submission_and_status_queries"
+        assert "control_plane_purchase_completion" in report["not_verified"]
+        assert "provider_side_idempotency" in report["not_verified"]
+        assert report["steps"]["create_order"]["payment_status"] == "CREATED"
+        assert report["steps"]["status_confirmation"]["queried_status"] == "CREATED"
+        assert report["steps"]["local_webhook_check"]["payload_origin"] == "synthetic_local_fixture"
+        assert "timeout_reconciliation_no_duplicate" not in report["steps"]
 
 
 def test_require_razorpay_live_env_names_missing_vars(monkeypatch: pytest.MonkeyPatch) -> None:

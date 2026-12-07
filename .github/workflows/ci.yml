@@ -15,9 +15,15 @@ concurrency:
 
 jobs:
   quality:
-    name: format, lint, typecheck, test, adversarial, sbom
+    name: Python ${{ matrix.python-version }} quality gates
     runs-on: ubuntu-latest
     timeout-minutes: 15
+    strategy:
+      fail-fast: false
+      matrix:
+        python-version: ["3.12", "3.13"]
+    env:
+      UV_PYTHON: ${{ matrix.python-version }}
     steps:
       - uses: actions/checkout@v4
 
