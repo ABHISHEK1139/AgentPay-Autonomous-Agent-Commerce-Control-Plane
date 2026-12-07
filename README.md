@@ -59,6 +59,9 @@ observation and synthetic webhook check do not establish captured funds or deliv
 **Revision context:** the existing `v0.1.0` tag points to
 `3588f09`; the jury-assessed commit has not been established. Later ownership/recovery fixes
 were published as `c0197bc`, followed by README diagram fixes in `85e25a9`.
+Test portability, Python 3.12/3.13 CI coverage and reviewer onboarding were published as
+`802772b`; these follow-ups remain unreleased changes on `main`. See the
+[changelog](CHANGELOG.md#unreleased) for the changes since `v0.1.0`.
 See the dated [verification record](docs/engineering/current-state.md) for environment,
 commands, skips, and evidence limits; historical counts do not identify the assessed submission.
 

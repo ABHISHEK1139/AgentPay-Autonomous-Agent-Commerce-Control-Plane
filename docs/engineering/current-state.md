@@ -7,6 +7,20 @@ annotated `v0.1.0` tag resolves to `3588f09aab5c23910a7218cee631ee755033a967`
 (2026-11-25); the exact jury-assessed commit and its eleven reported failure node IDs
 have not been established. The findings below do not retroactively identify that submission.
 
+### Published revision and outstanding evidence
+
+The portability and onboarding follow-up was committed and pushed to `origin/main` as
+`802772b4ca8b771e1d798c4098703941b61f5edb` on **December 7, 2026**. A post-push
+`git ls-remote --heads origin refs/heads/main` matched the local commit. The existing
+`v0.1.0` release tag was preserved; these changes are listed as
+[unreleased](../../CHANGELOG.md#unreleased).
+
+The results below are local verification of that implementation. The later documentation
+follow-up records publication and release notes; it does not represent another full-suite run.
+A completed credentialed sandbox purchase through AgentPay and the exact jury-assessed
+revision remain outstanding. Local mocks, adapter observations and CI configuration do not
+establish those missing results or a successful hosted CI run.
+
 ### Final Windows verification
 
 `uv sync --frozen`, `uv run ruff format --check .`, `uv run ruff check .`, `uv run mypy`,

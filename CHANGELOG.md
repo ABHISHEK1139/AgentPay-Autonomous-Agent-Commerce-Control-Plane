@@ -7,7 +7,55 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
-_No unreleased changes since `v0.1.0`._
+Changes below are published on `main` after `v0.1.0`; no new release tag is declared.
+The ownership/recovery changes are in `c0197bc`, README diagram corrections in `85e25a9`,
+and test portability and reviewer onboarding in `802772b`.
+
+### Added
+
+- Python 3.12/3.13 CI quality-gate matrix with explicit `UV_PYTHON` selection during both
+  dependency synchronization and execution.
+- Fourteen regression cases covering LF currency-fixture checkout, SQL resource cleanup,
+  unpaid Razorpay order observations, and seeded HTTP/SDK purchase and approval examples.
+- A short README path through deterministic payment policy, purchase execution and focused tests.
+
+### Changed
+
+- Corrected the quickstart's demo credentials, tenant headers, seeded prices, approval
+  requests and states, tenant emergency scope, and guidance for separate worker processes.
+- Limited the legacy Razorpay E2E-named report to unpaid order submission/status observations
+  and a synthetic local webhook check. Capture, provider-delivered webhooks, timeout recovery,
+  provider-side idempotency and completed control-plane purchases remain outside that evidence.
+
+### Fixed
+
+- Durable purchase ownership and recovery guards prevent concurrent requests or uncertain
+  provider outcomes from authorizing another submission; SQL-backed worker recovery retains
+  bounded reconciliation retries across restarts.
+- README diagram text overlap.
+- Currency snapshot integrity across Windows and Linux checkouts by enforcing LF bytes and
+  recording their strict SHA-256 digest, while retaining the earlier CRLF digest as history.
+- Test database resource ownership closes connections and disposes pooled resources at teardown,
+  including replaced pools, without suppressing Python 3.13 resource warnings.
+- Concurrent replay assertions now verify one provider submission, 19 in-progress responses,
+  stable completed replay identities and exactly one inventory reservation.
+
+### Verification — 2026-12-07
+
+Local full-suite results recorded for the implementation in `802772b`:
+
+| Environment | Result |
+| --- | --- |
+| Windows / Python 3.12.10 / PostgreSQL enabled | **2517 passed, 7 skipped** |
+| Clean Linux / Python 3.12.16 / no PostgreSQL service | **2478 passed, 46 skipped** |
+| Clean Linux / Python 3.13.18 / no PostgreSQL service | **2478 passed, 46 skipped** |
+
+Ruff formatting/lint and strict mypy passed on all three environments with the existing
+warnings-as-errors configuration. The PowerShell quickstart also passed against a running
+local mock server, including approval, stable replay and tenant pause/resume.
+See the [dated verification record](docs/engineering/current-state.md) for commands,
+skip reasons and independent review scope. These are local results; a completed real
+sandbox purchase remains unverified because provider credentials were unavailable.
 
 ## [0.1.0] - 2026-11-25
 
